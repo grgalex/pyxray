@@ -1,0 +1,6 @@
+[submodule "PyCG"]
+	path = PyCG
+	url = git@github.com:grgalex/PyCG.git
+[submodule "ghidra-callgraph"]
+	path = ghidra-callgraph
+	url = git@github.com:grgalex/ghidra-callgraph.git

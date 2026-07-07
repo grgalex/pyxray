@@ -1,0 +1,40 @@
+# pyxray (default image) — the slim image plus the system -dev libraries and
+# Python build backends needed to maximize source-build success across
+# real-world PyPI packages with native extensions. Build the slim image first:
+#
+#   sudo docker build -t pyxray-slim:latest .
+#   sudo docker build -f Dockerfile.extras -t pyxray:latest .
+#
+# (or pass --build-arg BASE_IMAGE=... to override the default).
+ARG BASE_IMAGE=pyxray-slim:latest
+FROM ${BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        # Generic build tooling
+        cmake ninja-build autoconf automake libtool m4 swig patchelf \
+        rustc cargo gfortran xz-utils unzip zip wget \
+        # Imaging / fonts (Pillow, matplotlib, fonttools)
+        libtiff5-dev libjpeg8-dev libopenjp2-7-dev libfreetype6-dev \
+        liblcms2-dev libwebp-dev tcl8.6-dev tk8.6-dev python3-tk \
+        libharfbuzz-dev libfribidi-dev libxcb1-dev \
+        libpng-dev libtiff-dev libjpeg-dev \
+        # Numerics (numpy, scipy)
+        libopenblas-dev liblapack-dev libblas-dev \
+        # Compression / common system libs
+        libxml2-dev libxslt1-dev libbz2-dev libreadline-dev libsqlite3-dev \
+        liblzma-dev libgmp-dev libzstd-dev libcurl4-openssl-dev \
+        libexpat1-dev libncursesw5-dev zlib1g-dev \
+        # Audio / config formats
+        portaudio19-dev libyaml-dev \
+        # HDF5 / Protobuf
+        libhdf5-dev libprotobuf-dev protobuf-compiler \
+        # Convenience
+        vim \
+    && rm -rf /var/lib/apt/lists/*
+
+# Python build backends used to source-build user packages.
+RUN pip install -U --ignore-installed \
+        cython pybind11 cmake ninja maturin meson-python scikit-build-core \
+        setuptools-rust auditwheel build virtualenv tomli

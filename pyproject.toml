@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyxray"
+version = "1.0.0"
+description = "Cross-language call graph construction for Python packages with native extensions"
+readme = "README.md"
+license = "AGPL-3.0-only"
+requires-python = ">=3.10"
+authors = [
+    {name = "Georgios Alexopoulos"},
+]
+dependencies = [
+    "networkx",
+    "stdlib-list",
+    "pipdeptree",
+    "levenshtein",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+]
+
+[project.scripts]
+pyxray = "pyxray.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pyxray*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: Docker-based integration tests (slow, require Docker image)",
+]
+log_cli = true
+log_cli_level = "INFO"
+log_cli_format = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+log_cli_date_format = "%H:%M:%S"
