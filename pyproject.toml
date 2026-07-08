@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyxray"
-version = "1.0.0"
+version = "1.0.1"
 description = "Cross-language call graph construction for Python packages with native extensions"
 readme = "README.md"
 license = "AGPL-3.0-only"
