@@ -45,6 +45,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libffi-dev libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
+# Run as a non-root user. Rename the stock ubuntu user (UID 1000, matching
+# the default first user on most Linux hosts, so bind-mounted output stays
+# owned by the host user) and grant passwordless sudo for in-container
+# apt installs.
+RUN usermod -l pyxray -d /home/pyxray -m ubuntu && \
+    groupmod -n pyxray ubuntu && \
+    echo 'pyxray ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/pyxray && \
+    chmod 0440 /etc/sudoers.d/pyxray
+
 # Bootstrap a current pip; system pip on noble is PEP 668 externally-managed
 # (we override that via PIP_BREAK_SYSTEM_PACKAGES above).
 RUN curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py && \
@@ -59,7 +68,10 @@ RUN pip install /PyCG
 COPY ghidra-callgraph/ /ghidra-callgraph
 RUN pip install /ghidra-callgraph/
 
-COPY --from=builder /ghidra /ghidra
+# /ghidra must be writable by the runtime user: pyhidra installs its plugin
+# into the Ghidra directory on first launch. --chown avoids a separate
+# chown -R layer that would duplicate the ~1 GB Ghidra tree.
+COPY --from=builder --chown=pyxray:pyxray /ghidra /ghidra
 
 # Install pyxray (pin setuptools<82 to keep pkg_resources for PyCG).
 COPY pyproject.toml /pyxray/pyproject.toml
@@ -68,5 +80,9 @@ RUN pip install 'setuptools<82' && \
     pip install '/pyxray/[dev]'
 
 ENV GHIDRA_INSTALL_DIR=/ghidra
+
+# Docker does not derive HOME from /etc/passwd, so set it explicitly.
+USER pyxray
+ENV HOME=/home/pyxray
 
 ENTRYPOINT ["/bin/bash"]

@@ -2,14 +2,17 @@
 # Python build backends needed to maximize source-build success across
 # real-world PyPI packages with native extensions. Build the slim image first:
 #
-#   sudo docker build -t pyxray-slim:latest .
-#   sudo docker build -f Dockerfile.extras -t pyxray:latest .
+#   docker build -t pyxray-slim:latest .
+#   docker build -f Dockerfile.extras -t pyxray:latest .
 #
 # (or pass --build-arg BASE_IMAGE=... to override the default).
 ARG BASE_IMAGE=pyxray-slim:latest
 FROM ${BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive
+
+# The base image ends as user pyxray; package installs need root.
+USER root
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         # Generic build tooling
@@ -38,3 +41,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN pip install -U --ignore-installed \
         cython pybind11 cmake ninja maturin meson-python scikit-build-core \
         setuptools-rust auditwheel build virtualenv tomli
+
+USER pyxray

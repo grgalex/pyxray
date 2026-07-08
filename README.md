@@ -64,7 +64,7 @@ docker run --rm -it --name pyxray \
     grgalex/pyxray:latest
 ```
 
-All commands below run inside the container. Results land under `data/`, which is bind-mounted from your host.
+All commands below run inside the container. Results land under `data/`, which is bind-mounted from your host. The container runs as a non-root user named `pyxray` (UID 1000, with passwordless sudo), so the results are owned by your host user.
 
 ## Usage
 

@@ -67,6 +67,12 @@ Inside the container, the `pyxray` command is available:
 pyxray --help
 ```
 
+### Container user
+
+The container runs as a non-root user named `pyxray` (UID 1000). The user has passwordless sudo, so you can still install extra system packages inside the container with `sudo apt-get install ...`.
+
+UID 1000 matches the default first user on most Linux systems, so the analysis results that PyXray writes under the bind-mounted `data/` directory are owned by your host user. If your host user has a different UID, add `--user root` to the `docker run` command; results will then be owned by root on the host.
+
 ## Manual setup (without Docker)
 
 This section lists system requirements for running PyXray without Docker. Using the Docker image is the recommended approach.
