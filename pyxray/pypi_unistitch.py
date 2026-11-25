@@ -13,83 +13,95 @@ import subprocess
 from pyxray import utils
 from pyxray import find_candidates
 from pyxray import analyze_candidates
-from pyxray import augment_partial_cg
 from pyxray import unify_cg_all_binary
 from pyxray.utils import PyXrayError, normalize_name, namesnip
 from pyxray.installer import PackageInstaller
 
 log = logging.getLogger(__name__)
 
+#: How `find_bridges` computes a package's leaf bridges (`--bridges-from`):
+#: 'bridges' resolves the package's PyCG names against its bridges (the
+#: module walk, data/bridges/); 'leaf-bridges' is the candidate-driven path
+#: (find_candidates + analyze_candidates, gdb).
+BRIDGES_FROM = ('bridges', 'leaf-bridges')
+DEFAULT_BRIDGES_FROM = 'bridges'
+# what the `bridges_from` key of a leaf-bridges file was called before
+_MADE_BY_ALIASES = {'resolver': 'bridges', 'candidates': 'leaf-bridges'}
+
 
 
 class UnifiedStitcher:
-    def __init__(self, package, git_root, installer, binary_always=False):
+    def __init__(self, package, git_root, installer, binary_always=False,
+                 bridges_from=DEFAULT_BRIDGES_FROM, static_scan=True):
         self.package = package
         self.binary_always = binary_always
+        if bridges_from not in BRIDGES_FROM:
+            raise PyXrayError(f"unknown bridge source {bridges_from!r}; "
+                              f"expected one of {', '.join(BRIDGES_FROM)}")
+        self.bridges_from = bridges_from
+        # Each package's bridges also carry what the static scan of its
+        # binaries found (pyxray_bridges.BridgeDetector), and the resolver
+        # matches against those rows too; --no-static-scan turns both off
+        self.static_scan = static_scan
+        if not static_scan and bridges_from != 'bridges':
+            log.warning("--no-static-scan has no effect with --bridges-from "
+                        f"{bridges_from}: only the resolver reads the "
+                        "package's bridges table")
         self.name = package.split(':')[0]
         self.version = package.split(':')[1]
         self.git_root = git_root
         self.installer = installer
 
         self.n2cgpath = None
-        self.namesnip = namesnip(self.name, self.version)
+        # Everything this run produces lives in one directory; the caches it
+        # reads (install trees, binary call graphs) are shared and keyed by
+        # content. See utils.run_dir / utils.binary_cg_path.
+        self.run_dir = installer.run_dir(self.name, self.version)
+        self.analysis_tree = installer.analysis_tree(self.name, self.version)
 
-        self.deps_dir = os.path.join(
-            git_root, 'data', 'dependencies', self.namesnip)
+        self.deps_dir = os.path.join(self.run_dir, 'dependencies')
         self.deps_path = os.path.join(self.deps_dir, 'deps.json')
         self.deps = []
 
         self.partial_cg_root = os.path.join(git_root, 'data/partial_callgraphs')
 
-        self.bridges_root = os.path.join(git_root, 'data/bridges')
-        self.bridges_apps_root = os.path.join(git_root, 'data/bridges/pypi')
+        # Leaf bridges: one file per package, all inside this run. (A
+        # package's bridges, which they are resolved against, are shared
+        # between runs: utils.package_bridges_path.)
+        self.leaf_bridges_root = os.path.join(self.run_dir, 'leaf_bridges')
 
-        self.augmented_cg_root = os.path.join(
-            git_root, 'data/augmented_partial_cg/pypi')
-        self.augmented_cg_dir = os.path.join(
-            self.augmented_cg_root, self.namesnip)
-
-        self.augstitched_cg_root = os.path.join(
-            git_root, 'data/augstitched_cg/pypi')
-        self.augstitched_cg_dir = os.path.join(
-            self.augstitched_cg_root, self.namesnip)
+        self.augstitched_cg_dir = os.path.join(self.run_dir, 'augstitched_cg')
         self.augstitched_cg_path = os.path.join(
             self.augstitched_cg_dir, 'augstitched.json')
         self.stitching_stats_path = os.path.join(
             self.augstitched_cg_dir, 'stats.json')
 
-        self.unified_cg_root = os.path.join(git_root, 'data/unified_cg/pypi')
-        self.unified_cg_dir = os.path.join(
-            self.unified_cg_root, self.namesnip)
-        self.unified_cg_path = os.path.join(
-            self.unified_cg_dir, 'unified.json')
+        # The cross-language call graph of this run: runs/<snip>/<label>/xlcg/xlcg.json
+        # (was unified_cg/unified.json; utils.xlcg_path reads either).
+        self.unified_cg_dir = os.path.join(self.run_dir, 'xlcg')
+        self.unified_cg_path = os.path.join(self.unified_cg_dir, 'xlcg.json')
 
-        self.bcg_root = os.path.join(git_root, 'data/binary_callgraphs')
         self.lib2bcg = {}
         self.pkg2pcg = {}
-        self.pkg2pcg_path = os.path.join(
-            self.bridges_apps_root, self.namesnip, 'pkg2pcg.json')
+        self.pkg2pcg_path = os.path.join(self.run_dir, 'pkg2pcg.json')
         self.tl2pkg = {}
-        self.tl2pkg_path = os.path.join(
-            self.bridges_apps_root, self.namesnip, 'tl2pkg.json')
+        self.tl2pkg_path = os.path.join(self.run_dir, 'tl2pkg.json')
         self.first_comp2pkg = {}
         self.first_comp2pkg_path = os.path.join(
-            self.bridges_apps_root, self.namesnip, 'first_comp2pkg.json')
-        self.pkg2aug = {}
-        self.pkg2aug_path = os.path.join(
-            self.bridges_apps_root, self.namesnip, 'pkg2aug.json')
+            self.run_dir, 'first_comp2pkg.json')
 
         self.libs = set()
         self.lib2pkg = {}
+        self.lib2deployed = {}
+        self.lib2symsrc = {}
+        self.lib2symsfallback = {}
         self.all_libs = None
 
-        self.sbs_paths = set()
 
         self.system_deps = []
         self.lib2systemdeps = {}
 
-        utils.create_dir(os.path.join(
-            self.bridges_apps_root, self.namesnip))
+        utils.create_dir(self.run_dir)
 
     def load_dependencies(self):
         log.info(f"Loading dependencies of {self.package} from {self.deps_path}")
@@ -181,6 +193,8 @@ class UnifiedStitcher:
             '-o', output_file,
             '-p', pkg
         ]
+        if getattr(self.installer, 'app_dir', None):
+            cmd += ['-x', self.installer.app_dir]
         ret, out, err = utils.run_cmd(cmd)
         log.info(out)
         log.info(err)
@@ -188,119 +202,193 @@ class UnifiedStitcher:
             raise PyXrayError(
                 f"analyze_candidates failed for {pkg} (exit {ret}): {err[:300]}")
 
-    def find_bridges(self):
-        log.info(f"Generating bridges for {self.package} and its deps")
-        bridges_dir = os.path.join(self.bridges_apps_root, self.namesnip)
-        utils.create_dir(bridges_dir)
-        candidates_path = os.path.join(bridges_dir, 'candidates.json')
-        bridges_path = os.path.join(bridges_dir, 'bridges.json')
+    def do_resolve_bridges_single(self, partial_cg_path, sysdir_path,
+                                  output_file, pkg, bridges_file):
+        """resolve_bridges in its own interpreter: it imports the package,
+        and one package's imports must not decide another's."""
+        cmd = [
+            sys.executable, '-m', 'pyxray.resolve_bridges',
+            '-i', partial_cg_path,
+            '-s', sysdir_path,
+            '-o', output_file,
+            '-p', pkg,
+            '-b', bridges_file,
+        ]
+        if not self.static_scan:
+            cmd.append('--no-static-scan')
+        if getattr(self.installer, 'app_dir', None):
+            cmd += ['-x', self.installer.app_dir]
+        ret, out, err = utils.run_cmd(cmd)
+        log.info(out)
+        log.info(err)
+        if ret != 0:
+            raise PyXrayError(
+                f"resolve_bridges failed for {pkg} (exit {ret}): {err[:300]}")
 
-        # Use source_dir (debug-built .so) for GDB bridge analysis.
-        # Fall back to full_dir (wheels) when --wheel-only or source
-        # build was skipped.
-        source_d = self.installer.source_dir(self.name, self.version)
+    def _leaf_bridges_current(self, path):
+        """An existing leaf-bridges file this run may reuse: made the way
+        this run makes them."""
+        if not os.path.exists(path) or self.installer.always:
+            return False
+        try:
+            with open(path) as f:
+                made = json.load(f)
+        except (OSError, ValueError):
+            return False
+        made_by = made.get('bridges_from', 'leaf-bridges')
+        if _MADE_BY_ALIASES.get(made_by, made_by) != self.bridges_from:
+            return False
+        if self.bridges_from == 'bridges' \
+                and bool(made.get('static_scan')) != self.static_scan:
+            # resolved against a table with, or without, the static rows
+            return False
+        return True
+
+    def _bridge_tree(self):
+        """Bridge detection reads the run's analysis tree — the same
+        binaries Ghidra disassembles — so a bridge's symbol always exists in
+        the binary call graph it points into. Analysing debug builds here
+        while Ghidra reads deployed ones silently loses every bridge whose
+        symbol names differ between the two (Rust crate hashes, Cython
+        statics)."""
+        source_d = self.analysis_tree
         if not os.path.isdir(source_d):
             source_d = self.installer.full_dir(self.name, self.version)
-            log.info(f"No source install found; using wheel install "
-                     f"at {source_d} for bridge detection")
+            log.info(f"No analysis tree; using install dir at {source_d} "
+                     f"for bridge detection")
+        return source_d
 
-        if not (os.path.exists(candidates_path) and not self.installer.always):
-            self.do_find_candidates_single(
-                self.pkg2pcg[self.package], candidates_path,
-                only_external=False)
-            log.info(f"Candidates written to {candidates_path}")
-        else:
-            log.info(f"Candidates file {candidates_path} exists — skipping")
+    @staticmethod
+    def bridges_match_tree(bridges_file, tree):
+        """True when every library a package's bridges were read from is
+        byte-identical in `tree`: names and addresses mean something only for
+        the file they came from."""
+        try:
+            with open(bridges_file) as f:
+                shas = json.load(f).get('lib_shas', {}) or {}
+        except (OSError, ValueError):
+            return False
+        for lib, sha in shas.items():
+            rel = lib.split('/', 1)[1] if '/' in lib else lib
+            try:
+                if utils.sha256_file(os.path.join(tree, rel)) != sha:
+                    return False
+            except OSError:
+                return False
+        return True
 
-        if not (os.path.exists(bridges_path) and not self.installer.always):
-            self.do_analyze_candidates_single(
-                candidates_path, source_d, bridges_path, self.name)
-            log.info(f"Bridges written to {bridges_path}")
-        else:
-            log.info(f"Bridges file {bridges_path} exists — skipping")
+    def package_bridges(self, dep, tree):
+        """The package's bridges file, valid for `tree`: reused when its
+        `lib_shas` match the files there, else the module walk is run on the
+        tree the way `pyxray bridges` runs it, and written to the package's
+        bridges path."""
+        from pyxray.pyxray_bridges import BridgeDetector
+        pkg, ver = utils.pkg_name_to_tuple(dep)
+        new = utils.package_bridges_path(self.git_root, pkg, ver)
+        path = utils.existing_or_legacy(
+            new, utils.legacy_package_bridges_path(self.git_root, pkg, ver),
+            f"bridges of {pkg}:{ver}")
+        if os.path.exists(path) and not self.installer.always \
+                and self.bridges_match_tree(path, tree):
+            log.info(f"Bridges of {pkg}:{ver} at {path} match the analysis "
+                     f"tree — reusing")
+            if self.static_scan:
+                # a file the walk wrote with --no-static-scan: the scan
+                # reads the same binaries, so it is added, not re-walked
+                BridgeDetector(pkg, ver, self.git_root, self.installer,
+                               analysis_tree=tree,
+                               static_scan=True).ensure_static_scan()
+            return path
+        if os.path.exists(path) and not self.installer.always:
+            log.info(f"Bridges of {pkg}:{ver} at {path} were read from other "
+                     f"binaries than the analysis tree's — walking again")
+        try:
+            BridgeDetector(pkg, ver, self.git_root, self.installer,
+                           analysis_tree=tree,
+                           static_scan=self.static_scan).process(
+                               force=True, install=False)
+        except PyXrayError as e:
+            # identity, PyInit and dlopen still resolve without the table;
+            # only method chains need it, and the leaf-bridges file says so
+            log.warning(f"No bridges for {pkg}:{ver}: {e}")
+        return new
 
-        for dep in self.deps:
+    def find_bridges(self):
+        log.info(f"Leaf bridges of {self.package} and its deps "
+                 f"(--bridges-from {self.bridges_from})")
+        source_d = self._bridge_tree()
+        for dep in [self.package] + list(self.deps):
             pkg, ver = utils.pkg_name_to_tuple(dep)
-            log.info(f"Generating bridges for {pkg}:{ver}...")
-            snip = namesnip(pkg, ver)
-            bridges_dir = os.path.join(self.bridges_root, snip)
-            candidates_path = os.path.join(bridges_dir, 'candidates.json')
-            bridges_path = os.path.join(bridges_dir, 'bridges.json')
-            utils.create_dir(bridges_dir)
-
-            if not (os.path.exists(candidates_path)
-                    and not self.installer.always):
-                self.do_find_candidates_single(
-                    self.pkg2pcg[dep], candidates_path, only_external=False)
-                log.info(f"Candidates written to {candidates_path}")
+            leaf_dir = self.package_leaf_bridges_dir(dep)
+            leaf_path = self.package_leaf_bridges_path(dep)
+            if self._leaf_bridges_current(leaf_path):
+                log.info(f"Leaf bridges file {leaf_path} exists — skipping")
+                continue
+            leaf_path = utils.leaf_bridges_path(self.run_dir, pkg, ver)
+            utils.create_dir(leaf_dir)
+            if self.bridges_from == 'bridges':
+                bridges_file = self.package_bridges(dep, source_d)
+                log.info(f"Resolving {pkg}:{ver}'s call graph against its "
+                         f"bridges {bridges_file}")
+                self.do_resolve_bridges_single(
+                    self.pkg2pcg[dep], source_d, leaf_path, pkg, bridges_file)
             else:
-                log.info(f"Candidates file {candidates_path} exists — skipping")
-
-            if not (os.path.exists(bridges_path)
-                    and not self.installer.always):
+                candidates_path = os.path.join(leaf_dir, 'candidates.json')
+                if not (os.path.exists(candidates_path)
+                        and not self.installer.always):
+                    self.do_find_candidates_single(
+                        self.pkg2pcg[dep], candidates_path,
+                        only_external=False)
+                    log.info(f"Candidates written to {candidates_path}")
+                else:
+                    log.info(f"Candidates file {candidates_path} exists — "
+                             f"skipping")
                 log.info(f"Analyzing candidates for {pkg}:{ver}")
                 self.do_analyze_candidates_single(
-                    candidates_path, source_d, bridges_path, pkg)
-                log.info(f"Bridges written to {bridges_path}")
-            else:
-                log.info(f"Bridges file {bridges_path} exists — skipping")
+                    candidates_path, source_d, leaf_path, pkg)
+            log.info(f"Leaf bridges written to {leaf_path}")
 
-    def augment_partial_cg_single(self, bridges_path, current_package):
-        augmentor = augment_partial_cg.Augmentor(
-            self.tl2pkg_path, self.pkg2pcg_path, bridges_path,
-            self.pkg2aug_path, current_package)
-        augmentor.augment()
+    def package_leaf_bridges_dir(self, pkg_spec):
+        """Where this run keeps one package's leaf bridges."""
+        pkg, ver = utils.pkg_name_to_tuple(pkg_spec)
+        return os.path.join(self.leaf_bridges_root, namesnip(pkg, ver))
 
-    def augment_partial_cgs(self):
+    def package_leaf_bridges_path(self, pkg_spec):
+        """One package's leaf-bridges file of this run, or the file a run
+        made before the rename (`bridges/<snip>/bridges.json`) when only that
+        exists."""
+        pkg, ver = utils.pkg_name_to_tuple(pkg_spec)
+        return utils.existing_or_legacy(
+            utils.leaf_bridges_path(self.run_dir, pkg, ver),
+            utils.legacy_leaf_bridges_path(self.run_dir, pkg, ver),
+            f"leaf bridges of {pkg}:{ver}")
+
+    def stitch_python_cgs(self):
+        """Stitch every package's PyCG graph into one, each leaf bridge
+        attached to the namespace it was resolved from.
+
+        The stitcher reads the partial call graphs as PyCG wrote them and the
+        leaf-bridges files as `find_bridges` wrote them; nothing is copied or
+        rewritten in between. It runs in its own interpreter because it
+        imports the packages to bind external names."""
         if os.path.exists(self.augstitched_cg_path) \
            and not self.installer.always:
             log.info(f"Augstitched CG exists at {self.augstitched_cg_path} "
                      f"— skipping")
             return
-        log.info(f"Augmenting partial callgraphs for {self.namesnip}")
-        all_packages = [self.package] + self.deps
-        for dep in all_packages:
-            pkg, ver = utils.pkg_name_to_tuple(dep)
-            uuid = f"{normalize_name(pkg)}___{ver}"
-            self.pkg2aug[dep] = os.path.join(
-                self.augmented_cg_dir, uuid + '.json')
-
-        utils.create_dir(self.augmented_cg_dir)
-
-        for p in self.pkg2pcg:
-            shutil.copyfile(self.pkg2pcg[p], self.pkg2aug[p])
-
-        with open(self.pkg2aug_path, 'w') as outfile:
-            outfile.write(json.dumps(self.pkg2aug, indent=2))
-
-        bridges_dir = os.path.join(self.bridges_apps_root, self.namesnip)
-        bridges_path = os.path.join(bridges_dir, 'bridges.json')
-
-        self.augment_partial_cg_single(bridges_path, self.package)
-
-        for dep in self.deps:
-            pkg, ver = utils.pkg_name_to_tuple(dep)
-            log.info(f"Augmenting bridges based on {pkg}:{ver}...")
-            snip = namesnip(pkg, ver)
-            bridges_dir = os.path.join(self.bridges_root, snip)
-            bridges_path = os.path.join(bridges_dir, 'bridges.json')
-            self.augment_partial_cg_single(bridges_path, dep)
-
-        log.info(f"Done augmenting callgraphs for {self.package}")
-
-    def stitch_augmented_cgs(self):
-        log.info(f"Stitching augmented callgraphs for {self.package}")
-
-        if os.path.exists(self.augstitched_cg_path) \
-           and not self.installer.always:
-            log.info(f"Augstitched CG exists at {self.augstitched_cg_path} "
-                     f"— skipping")
-            return
-
+        log.info(f"Stitching Python callgraphs for {self.package}")
         utils.create_dir(self.augstitched_cg_dir)
 
-        cgs = [os.path.join(self.augmented_cg_dir, f)
-               for f in os.listdir(self.augmented_cg_dir)]
+        cgs = [self.pkg2pcg[dep] for dep in [self.package] + list(self.deps)]
+        leaf = []
+        for dep in [self.package] + list(self.deps):
+            path = self.package_leaf_bridges_path(dep)
+            if os.path.exists(path):
+                # namespaces are only unique within one package's graph
+                leaf += ['-b', f"{dep}={path}"]
+            else:
+                log.warning(f"No leaf bridges for {dep} at {path}: its "
+                            f"graph is stitched without bridges")
 
         full_d = self.installer.full_dir(self.name, self.version)
         cmd = [
@@ -309,11 +397,24 @@ class UnifiedStitcher:
             '-t', self.tl2pkg_path,
             '-s', full_d,
             '-f', self.stitching_stats_path,
-        ] + cgs
+        ] + leaf + cgs
 
         log.info(cmd)
         utils.run_cmd_checked(cmd)
         log.info(f"Saved augstitched callgraph to {self.augstitched_cg_path}")
+
+    def _bincg_with_retry(self, lib, binary_path, retries=1):
+        """Ghidra occasionally fails on startup when many instances race
+        to initialise their shared cache; one retry separates that from a
+        genuine analysis failure."""
+        for attempt in range(retries + 1):
+            try:
+                return self.do_bincg_single(lib, binary_path)
+            except PyXrayError as e:
+                if attempt >= retries:
+                    raise
+                log.warning(f"Binary CG for {lib} failed (attempt "
+                            f"{attempt + 1}); retrying: {str(e)[:120]}")
 
     def do_bincg_single(self, lib, binary_path):
         log.info(f"Generating bincg for library: {lib}")
@@ -343,25 +444,30 @@ class UnifiedStitcher:
         log.info(f"Stored binary cg at: {output_path}")
 
     def find_all_libs(self):
+        """Every shared library under the install dir (and the wheel dir),
+        named by its path relative to that dir: the name the package sees.
+
+        Walked with symlinks followed and named lexically. An install dir
+        can be a symlink to the deployed site-packages, or a tree of
+        symlinks into other installs (one entry per package); globbing
+        does not descend into a symlinked directory, and naming a library
+        by its resolved target made every such entry '../...', which no
+        package owns, so it was never analysed."""
         full_d = self.installer.full_dir(self.name, self.version)
         wheel_d = self.installer.wheel_dir(self.name, self.version)
 
-        root = Path(full_d)
-        all_libs_absolute = [
-            p.resolve().as_posix().strip() for p in root.glob("**/*")
-            if p.suffix == ".so" or ".so." in p.name]
-        libs_dir = [os.path.relpath(p, start=full_d)
-                    for p in all_libs_absolute]
+        def libs_under(base):
+            found = []
+            for dirpath, _dirs, files in os.walk(base, followlinks=True):
+                for fn in files:
+                    if fn.endswith('.so') or '.so.' in fn:
+                        found.append(os.path.relpath(
+                            os.path.join(dirpath, fn), base))
+            return sorted(set(found))
 
-        libs_wheel_dir = []
-        if os.path.exists(wheel_d):
-            root_wheel = Path(wheel_d)
-            all_libs_wheel_absolute = [
-                p.resolve().as_posix().strip()
-                for p in root_wheel.glob("**/*")
-                if p.suffix == ".so" or ".so." in p.name]
-            libs_wheel_dir = [os.path.relpath(p, start=wheel_d)
-                              for p in all_libs_wheel_absolute]
+        libs_dir = libs_under(full_d)
+        libs_wheel_dir = libs_under(wheel_d) if os.path.exists(wheel_d) \
+            else []
 
         self.all_libs = libs_dir.copy()
         for lib in libs_wheel_dir:
@@ -409,9 +515,28 @@ class UnifiedStitcher:
 
             self.lib2systemdeps[str(binary_path)] = current_bin_deps
 
-        self.system_deps = list(unique_deps)
+        self.system_deps = sorted(unique_deps)
         for d in self.system_deps:
-            print(d)
+            log.info(f"    system dep: {d}")
+        self.save_system_deps(python_cmd_path)
+
+    def save_system_deps(self, python_cmd_path=None):
+        """Persist the ldd closure: which system libraries each analysed
+        binary pulls in, and the interpreter that was analysed. Consumed by
+        the scan manifest."""
+        out_dir = os.path.join(self.run_dir, 'system_deps')
+        utils.create_dir(out_dir)
+        data = {
+            'package': self.package,
+            'python3': (str(Path(python_cmd_path).resolve())
+                        if python_cmd_path else None),
+            'system_deps': self.system_deps,
+            'lib2systemdeps': self.lib2systemdeps,
+        }
+        path = os.path.join(out_dir, 'system_deps.json')
+        with open(path, 'w') as f:
+            json.dump(data, f, indent=2)
+        log.info(f"System dependency closure saved to {path}")
 
     def prepare_unify(self):
         log.info(f"Preparing binary CG generation for {self.package}")
@@ -419,25 +544,34 @@ class UnifiedStitcher:
         full_d = self.installer.full_dir(self.name, self.version)
         wheel_d = self.installer.wheel_dir(self.name, self.version)
         tasks = []
+        skipped = []
 
         for lib in self.all_libs:
             try:
                 first_comp = lib.split('/')[0]
                 if first_comp not in self.first_comp2pkg:
                     log.error(f"'{first_comp}' NOT FOUND in first_comp2pkg")
+                    skipped.append(lib)
                     continue
 
                 pkg_and_ver = self.first_comp2pkg[first_comp]
                 self.lib2pkg[lib] = pkg_and_ver
                 pkg, ver = utils.pkg_name_to_tuple(pkg_and_ver)
 
-                binary_path = os.path.join(full_d, lib)
-                if not os.path.exists(binary_path):
-                    binary_path = os.path.join(wheel_d, lib)
+                deployed = os.path.join(full_d, lib)
+                if not os.path.exists(deployed):
+                    deployed = os.path.join(wheel_d, lib)
+                self.lib2deployed[lib] = deployed
 
-                snip = namesnip(pkg, ver)
-                bcg_dir = os.path.join(self.bcg_root, snip)
-                bcg_path = os.path.join(bcg_dir, lib + '.json')
+                # The analysis tree already decided what this run analyses.
+                binary_path = os.path.join(self.analysis_tree, lib)
+                if not os.path.exists(binary_path):
+                    binary_path = deployed
+                origin = ('from-source' if lib in self.lib2symsrc
+                          else 'from-wheel')
+                bcg_path = utils.binary_cg_path(
+                    self.git_root, origin, pkg, ver, lib,
+                    utils.sha256_file(binary_path)[:12])
 
                 self.lib2bcg[lib] = bcg_path
                 tasks.append((lib, binary_path))
@@ -450,8 +584,9 @@ class UnifiedStitcher:
                 binary_path = system_dep
                 lib = system_dep.split('/')[-1]
 
-                bcg_dir = os.path.join(self.bcg_root, 'SYSTEM')
-                bcg_path = os.path.join(bcg_dir, lib + '.json')
+                bcg_path = utils.binary_cg_path(
+                    self.git_root, 'from-system', None, None, lib,
+                    utils.sha256_file(binary_path)[:12])
 
                 self.lib2bcg[lib] = bcg_path
                 tasks.append((lib, binary_path))
@@ -460,12 +595,15 @@ class UnifiedStitcher:
                 continue
 
         workers = self.installer.jobs or min(32, (os.cpu_count() or 1) * 2)
+        pending = sum(1 for lib, _bp in tasks if self.binary_always
+                      or not os.path.exists(self.lib2bcg[lib]))
+        utils.ghidra_warm_up(pending, workers)
 
         failures = []
         with concurrent.futures.ThreadPoolExecutor(
                 max_workers=workers) as executor:
             futures = {
-                executor.submit(self.do_bincg_single, lib, bin_path): lib
+                executor.submit(self._bincg_with_retry, lib, bin_path): lib
                 for lib, bin_path in tasks
             }
             for future in concurrent.futures.as_completed(futures):
@@ -487,6 +625,105 @@ class UnifiedStitcher:
             log.warning(f"  Unified CG will be incomplete for these libraries.")
             log.warning(f"{'='*60}")
 
+        self.save_bincg_status(tasks, skipped, failures)
+
+    def _system_stems(self):
+        return {self.installer.lib_stem(p) for p in self.system_deps}
+
+    def compose_analysis_tree(self):
+        """Materialise the exact set of binaries this run analyses.
+
+        A symlink farm mirroring the install dir: every entry points at the
+        deployed file, except extension modules whose debug build passed
+        debug_build_acceptable(), which point at that build. Bridge detection
+        and Ghidra both read this tree, so a bridge's symbol always belongs to
+        the binary that was disassembled.
+        """
+        tree = self.analysis_tree
+        install_d = os.path.realpath(
+            self.installer.full_dir(self.name, self.version))
+        if os.path.islink(tree) or os.path.isfile(tree):
+            os.remove(tree)
+        elif os.path.isdir(tree):
+            shutil.rmtree(tree)
+        Path(tree).mkdir(parents=True, exist_ok=True)
+
+        # Mirror the install dir one level down; deeper paths ride along on the
+        # symlinked directories unless a substitution forces a real directory.
+        for entry in sorted(os.listdir(install_d)):
+            os.symlink(os.path.join(install_d, entry),
+                       os.path.join(tree, entry))
+
+        if not self.installer.syms_from_source:
+            log.info(f"Analysis tree: {len(os.listdir(tree))} entries, all "
+                     f"as deployed ({install_d})")
+            return
+
+        system_stems = self._system_stems()
+        for lib in sorted(self.all_libs or []):
+            first_comp = lib.split('/')[0]
+            owner = self.first_comp2pkg.get(first_comp)
+            if not owner:
+                continue
+            debug, why_not = self.installer.debug_binary_for(
+                self.name, self.version, lib, owner=owner,
+                system_stems=system_stems)
+            if debug:
+                self._graft(tree, install_d, lib, debug)
+                self.lib2symsrc[lib] = debug
+                log.info(f"Analysis tree: {lib} from its debug build")
+            elif why_not:
+                self.lib2symsfallback[lib] = why_not
+                log.info(f"Analysis tree: {lib} as deployed ({why_not})")
+        log.info(f"Analysis tree: {len(self.lib2symsrc)} of "
+                 f"{len(self.all_libs or [])} libraries from debug builds")
+
+    @staticmethod
+    def _graft(tree, install_d, rel_path, target):
+        """Replace one file inside the symlinked tree, turning the symlinked
+        directories along its path into real directories first."""
+        parts = rel_path.split('/')
+        cur = tree
+        for part in parts[:-1]:
+            cur = os.path.join(cur, part)
+            if os.path.islink(cur):
+                real = os.path.realpath(cur)
+                os.remove(cur)
+                Path(cur).mkdir(parents=True, exist_ok=True)
+                for entry in os.listdir(real):
+                    os.symlink(os.path.join(real, entry),
+                               os.path.join(cur, entry))
+            elif not os.path.exists(cur):
+                Path(cur).mkdir(parents=True, exist_ok=True)
+        dst = os.path.join(tree, rel_path)
+        if os.path.lexists(dst):
+            os.remove(dst)
+        os.symlink(target, dst)
+
+    def save_bincg_status(self, tasks, skipped, failures):
+        """Record which binaries were analysed, skipped or failed, so that
+        absences in the unified graph are explicit (used by the scan manifest)."""
+        out_dir = os.path.join(self.run_dir, 'bincg_status')
+        utils.create_dir(out_dir)
+        failed = set(failures)
+        data = {
+            'package': self.package,
+            'analysed': [
+                {'lib': lib,
+                 'path': self.lib2deployed.get(lib, path),
+                 'symbols_from': self.lib2symsrc.get(lib),
+                 'syms_fallback_reason': self.lib2symsfallback.get(lib),
+                 'package': self.lib2pkg.get(lib, 'system'),
+                 'bincg': self.lib2bcg.get(lib)}
+                for lib, path in tasks if lib not in failed],
+            'skipped_unmapped': skipped,
+            'failed': sorted(failed),
+        }
+        path = os.path.join(out_dir, 'bincg_status.json')
+        with open(path, 'w') as f:
+            json.dump(data, f, indent=2)
+        log.info(f"Binary CG status saved to {path}")
+
     def do_unify(self):
         log.info(f"Unifying callgraphs for {self.package}")
 
@@ -505,7 +742,7 @@ class UnifiedStitcher:
         with open(self.unified_cg_path, 'w') as outfile:
             outfile.write(json.dumps(unified_cg, indent=2))
 
-        log.info(f"Wrote unified CG to {self.unified_cg_path}")
+        log.info(f"Wrote XLCG to {self.unified_cg_path}")
 
     def process(self):
         if os.path.exists(self.unified_cg_path) \
@@ -514,47 +751,54 @@ class UnifiedStitcher:
             return
 
         log.info(f"=== Unified stitching pipeline: {self.package} ===")
-        log.info(f"    Bridges output: data/bridges/ (GDB-based, from PyCG leaf nodes)")
-        log.info(f"    NOTE: This is different from data/star_bridges/ "
-                 f"(object layout analysis, produced by 'pyxray bridges')")
+        log.info(f"    Leaf bridges: {self.leaf_bridges_root} ("
+                 + ("the package's bridges, resolved by PyCG's names"
+                    if self.bridges_from == 'bridges' else
+                    "candidate-driven, gdb on PyCG's line-less names")
+                 + ")")
+        log.info(f"    Bridges (every bridge of a package, shared between "
+                 f"runs): data/bridges/ (object layout, 'pyxray bridges')")
 
-        with utils.StageTimer(f"[stitch 1/9] Load dependencies"):
+        with utils.StageTimer(f"[stitch 1/10] Load dependencies"):
             self.load_dependencies()
             log.info(f"    {len(self.deps)} dependencies")
 
-        with utils.StageTimer(f"[stitch 2/9] Discover top-level modules"):
+        with utils.StageTimer(f"[stitch 2/10] Discover top-level modules"):
             self.find_toplevels()
             self.save_toplevels()
             log.debug(f"    tl2pkg: {self.tl2pkg}")
 
-        with utils.StageTimer(f"[stitch 3/9] Source-build install (--no-binary)"):
+        with utils.StageTimer(f"[stitch 3/10] Source-build install (--no-binary)"):
             self.install_packages()
 
-        with utils.StageTimer(f"[stitch 4/9] Wheel install (binary, for ldd/Ghidra)"):
+        with utils.StageTimer(f"[stitch 4/10] Wheel install (binary, for ldd/Ghidra)"):
             self.install_wheel_packages()
 
-        with utils.StageTimer(f"[stitch 5/9] System dependency discovery (ldd)"):
+        with utils.StageTimer(f"[stitch 5/10] System dependency discovery (ldd)"):
             self.find_system_deps()
             self.find_all_libs()
             log.info(f"    {len(self.all_libs)} shared libraries found")
 
-        with utils.StageTimer(f"[stitch 6/9] Locate partial call graphs"):
+        with utils.StageTimer(f"[stitch 6/10] Compose analysis tree"):
+            self.compose_analysis_tree()
+
+        with utils.StageTimer(f"[stitch 7/10] Locate partial call graphs"):
             self.find_partial_cgs()
 
-        with utils.StageTimer(f"[stitch 7/9] GDB bridge detection"):
-            # Run in separate process (GDB can crash)
+        with utils.StageTimer(f"[stitch 8/10] Leaf bridges "
+                              f"(--bridges-from {self.bridges_from})"):
+            # Run in separate process (the walk and gdb can crash)
             p = multiprocessing.Process(target=self.find_bridges, args=())
             p.start()
             p.join()
             if p.exitcode != 0:
-                log.warning(f"GDB bridge detection subprocess exited with "
-                            f"code {p.exitcode} — bridges may be incomplete")
+                log.warning(f"Leaf-bridge subprocess exited with code "
+                            f"{p.exitcode} — leaf bridges may be incomplete")
 
-        with utils.StageTimer(f"[stitch 8/9] Augment + stitch Python CGs"):
-            self.augment_partial_cgs()
-            self.stitch_augmented_cgs()
+        with utils.StageTimer(f"[stitch 9/10] Stitch Python CGs"):
+            self.stitch_python_cgs()
 
-        with utils.StageTimer(f"[stitch 9/9] Binary CG (Ghidra) + unify"):
+        with utils.StageTimer(f"[stitch 10/10] Binary CG (Ghidra) + unify"):
             self.prepare_unify()
             self.do_unify()
 
