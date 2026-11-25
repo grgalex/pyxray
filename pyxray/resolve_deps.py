@@ -19,7 +19,8 @@ class DependencyResolver:
         self.git_root = git_root
         self.installer = installer
 
-        self.deps_dir = os.path.join(
+        self.deps_dir = getattr(installer, 'run_dir', None) and os.path.join(
+            installer.run_dir(self.name, self.version), 'dependencies') or os.path.join(
             git_root, 'data', 'dependencies', namesnip(self.name, self.version))
         self.deps_all_path = os.path.join(self.deps_dir, 'deps.json')
         self.deps_direct_path = os.path.join(self.deps_dir, 'direct.json')

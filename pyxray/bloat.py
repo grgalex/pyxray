@@ -86,6 +86,24 @@ def load_extended_node_data(filepath):
     return pkg_data
 
 
+def calculate_app_dir_sizes(app_dir):
+    """Sizes of an application directory target (no RECORD available)."""
+    py_size, bin_size = 0, 0
+    for root, dirs, files in os.walk(app_dir):
+        dirs[:] = [d for d in dirs if d != '__pycache__']
+        for fn in files:
+            full = os.path.join(root, fn)
+            try:
+                size = os.path.getsize(full)
+            except OSError:
+                continue
+            if fn.endswith('.py'):
+                py_size += size
+            elif fn.endswith(('.so', '.pyd', '.dll')) or '.so.' in fn:
+                bin_size += size
+    return py_size, bin_size
+
+
 def calculate_package_sizes(install_dir, pkg_name, version):
     py_size, bin_size = 0, 0
     if not install_dir:
@@ -132,7 +150,8 @@ def calculate_package_sizes(install_dir, pkg_name, version):
 
 
 def process_bloat(dependencies_path, reachable_path, total_funcs_path,
-                  install_dir, output_path, log_path, target=None):
+                  install_dir, output_path, log_path, target=None,
+                  app_dir=None):
     with open(dependencies_path, 'r') as f:
         deps_data = json.load(f)
 
@@ -155,8 +174,11 @@ def process_bloat(dependencies_path, reachable_path, total_funcs_path,
         }
         t_data = total_by_pkg.get(norm_target, empty_data)
         r_data = reachable_by_pkg.get(norm_target, empty_data)
-        py_sz, bin_sz = calculate_package_sizes(
-            install_dir, target_name, target_ver)
+        if app_dir:
+            py_sz, bin_sz = calculate_app_dir_sizes(app_dir)
+        else:
+            py_sz, bin_sz = calculate_package_sizes(
+                install_dir, target_name, target_ver)
         results["target_package"] = {
             "name": target_name,
             "version": target_ver,
@@ -427,10 +449,13 @@ def main():
     parser.add_argument('-t', '--target', default=None,
                         help='Target package (name:version)')
     parser.add_argument('-l', '--log', default='missing_packages.log')
+    parser.add_argument('--app-dir', default=None,
+                        help='Application directory of the target '
+                             '(size accounting without a RECORD)')
 
     args = parser.parse_args()
     process_bloat(args.d, args.r, args.u, args.i, args.o, args.log,
-                  target=args.target)
+                  target=args.target, app_dir=args.app_dir)
 
 
 if __name__ == "__main__":
