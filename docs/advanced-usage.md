@@ -1,6 +1,6 @@
 # PyXray Advanced Usage
 
-This document covers the full CLI surface, every subcommand, the architecture, and the on-disk data layout. For a quickstart, see the [README](../README.md). For installation (Docker, pip, or manual setup without Docker), see [installation.md](installation.md).
+This document covers the CLI, every subcommand, the architecture, and the on-disk data layout. For a quickstart, see the [README](../README.md). For installation (Docker, pip, or manual setup without Docker), see [installation.md](installation.md).
 
 ## Table of Contents
 
@@ -42,9 +42,9 @@ Analyze multiple packages at once:
 pyxray bridges charset-normalizer:3.4.4 pillow:12.0.0
 ```
 
-Results are written as JSON under `data/star_bridges/`, organized by package name and version:
+Results are written as JSON under `data/bridges/`, organized by package name and version:
 ```bash
-less data/star_bridges/c/charset_normalizer/3.4.4/starbridges.json
+less data/bridges/c/charset_normalizer/3.4.4/bridges.json
 ```
 
 A bridge file contains:
@@ -93,8 +93,43 @@ This runs the full pipeline: dependency resolution, Python call graph constructi
 It is normal for binary call graph generation of large binaries to take a significant amount of time. Binary call graphs are cached and reused across packages that share the same native dependency.
 
 Outputs:
-- Unified XLCGs: `data/unified_cg/pypi/<first_char>/<pkg>/<version>/unified.json`
-- Reached XLCGs (reachable subgraph): `data/reached_cg/pypi/<first_char>/<pkg>/<version>/reached.json`
+- XLCGs: `data/runs/<first_char>/<pkg>/<version>/<label>/xlcg/xlcg.json`
+- Reached XLCGs (reachable subgraph): `data/runs/<first_char>/<pkg>/<version>/<label>/reached_cg/reached.json`
+
+#### Bridges and leaf bridges: `--bridges-from`
+
+A package's **bridges** (`data/bridges/<snip>/bridges.json`, what
+`pyxray bridges` writes) are every bridge its extension modules expose. Its
+**leaf bridges** in a run (`<run>/leaf_bridges/<snip>/leaf_bridges.json`)
+are the ones its Python call graph reaches, attached to the names it reaches
+them by; they are what the XLCG is built from. `--bridges-from` says how they
+are computed:
+
+- `--bridges-from bridges` (the default): `pyxray.resolve_bridges` resolves
+  the package's PyCG names against its bridges, without gdb. The bridges file
+  is reused when its `lib_shas` match the binaries of the run's analysis
+  tree, and walked again (as `pyxray bridges` does) otherwise. An import of a
+  compiled module (`/M/`) becomes the file's `PyInit_*` export, read from the
+  ELF; an attribute (`/M/attr`) or an external name becomes the C function
+  behind the imported object, named by the ELF symbol at its address (or
+  Ghidra's `FUN_<addr>_<lib>` label); a method on a returned object
+  (`/M/a.b`) becomes the package's bridges whose attribute is `b` (one leaf
+  bridge per row, marked `ambiguous: n` when there are several); a `dlopen:`
+  symbol becomes the library's export. Names it cannot resolve are listed
+  under `unresolved` with the reason.
+- `--bridges-from leaf-bridges`: the candidate-driven path. Every PyCG name
+  without line numbers, plus its dotted prefixes, is imported, the C pointer
+  is read out of the object, and gdb names the function (`sudo gdb --pid`);
+  `candidates.json` is kept beside the output.
+
+```bash
+pyxray xlcg pillow:12.2.0 --bridges-from leaf-bridges --run-label leaf
+```
+
+An existing leaf-bridges file is reused only when it was made the same way.
+`xlcg.json` itself is not keyed by it: to compare the two on one target,
+give each a different `--run-label` (or pass `-A`). Data written under the
+earlier file names is read where it is.
 
 ### CVE reachability analysis
 
@@ -103,13 +138,13 @@ Check if a client is transitively affected by a CVE in a dependency:
 ```bash
 # CVE-2024-28219 affects symbol `buildTransform` in Pillow < 10.3.0
 # Check if thumbor:7.7.4 reaches the vulnerable symbol
-grep -r buildTransform data/reached_cg/pypi/t/thumbor/7.7.4/reached.json
+grep -r buildTransform data/runs/t/thumbor/7.7.4/wheels/reached_cg/reached.json
 ```
 
 Find cross-language call chains reaching a vulnerable function:
 ```bash
 python3 -m pyxray.call_chain \
-    -i data/reached_cg/pypi/t/thumbor/7.7.4/reached.json \
+    -i data/runs/t/thumbor/7.7.4/wheels/reached_cg/reached.json \
     -s buildTransform
 ```
 
@@ -138,7 +173,7 @@ pyxray bloat thumbor:7.7.4 -T
 ```
 
 Output:
-- `data/bloat/<pkg>/<version>/bloat.json` — Bloat metrics for the target package and all dependencies (Python + binary functions, files, sizes, per-library breakdown)
+- `data/runs/<first_char>/<pkg>/<version>/<label>/bloat/bloat.json` — Bloat metrics for the target package and all dependencies (Python + binary functions, files, sizes, per-library breakdown)
 
 ### Batch processing and parallelism
 
@@ -193,31 +228,53 @@ pyxray xlcg --install-dir /opt/venv/lib/python3.10/site-packages mypackage:1.0.0
 ## CLI Reference
 
 ```
-pyxray <command> [PACKAGE...] [options]
+pyxray [-v] [--log LEVEL] [--version] <command> [PACKAGE...] [options]
 
 Commands:
-  bridges       Find Python-to-native bridges of the package itself (deps excluded)
-  bridge-reach  Compute native reachability from ANY bridge (baseline for CVE reachability)
-  xlcg          Compute cross-language call graph (XLCG)
-  bloat         Calculate dependency bloat (requires prior xlcg)
+  bridges         Find Python-to-native bridges of the package itself (deps excluded)
+  bridge-reach    Compute native reachability from ANY bridge (baseline for CVE reachability)
+  xlcg            Compute cross-language call graph (XLCG)
+  bloat           Calculate dependency bloat (requires prior xlcg)
+  static-bridges  Read the binding tables out of extension module files
+
+Global options (before the command):
+  --version            Show version and exit
+  -v, --verbose        Stream subprocess output in real time
+  --log LEVEL          Logging level (debug, info, warning, error)
 
 Package sources:
   PACKAGE              One or more packages as name:version (e.g. numpy:1.26.4)
                        or just name (e.g. pillow) to use the latest PyPI version
   -i, --input-file     CSV file with name:version entries (one per line)
   --source-dir DIR     Source project directory (auto-detect & install)
-  --install-dir DIR    Pre-installed site-packages directory
-  --requirements FILE  Requirements file (name:version per line) for --source-dir deps
+  --install-dir DIR    Deployed site-packages directory, analysed as it is
+                       (nothing fetched from PyPI; binaries analysed as deployed
+                       unless --syms-from-source)
+  --app-dir DIR        With --install-dir: deployed application directory that
+                       is the target (apps that run from a source tree)
+  --app-exclude NAMES  Comma-separated --app-dir entries to skip
+  --requirements FILE  Requirements file: deps for --source-dir, or the direct
+                       deps of an --app-dir target
 
 Options:
-  --version            Show version and exit
   -j, --jobs N         Number of parallel workers (default: 1)
   -A, --always         Force regeneration of all artifacts
   -B, --binary-always  Force binary CG regeneration via Ghidra (xlcg/bridge-reach)
-  -W, --wheel-only     Use pre-built wheels instead of source builds (see below)
+  -W, --wheel-only     Use pre-built wheels instead of source builds
+  --static-scan        Join the static ELF bridge scan to the object-layout
+  --no-static-scan     analysis (default: on; bridges/bridge-reach/xlcg)
+  --bridges-from SRC   bridges (default) or leaf-bridges: how xlcg resolves the
+                       call graph's names to bridges
+  --analysis-of N:V    bridges/bridge-reach: analyse the binaries of a completed
+                       xlcg run of N:V instead of the install directory
+  --app-max-iter N     Bound PyCG iterations on large targets (default: 1)
+  --pycg-time-budget S Seconds PyCG may spend on one package (default: 0, none)
+  --syms-from-source   With --install-dir: source-build deps for symbol names only;
+                       paths, library set and linkage stay deployed (excludes -W)
+  --build-options FILE JSON per-package pip_args/env for --syms-from-source builds
+  --run-label LABEL    Keep this run's outputs apart from other runs of the same
+                       target (default: wheels, or source-syms with --syms-from-source)
   -T, --table          Print ASCII summary table (bloat only)
-  -v, --verbose        Stream subprocess output in real time
-  --log LEVEL          Logging level (debug, info, warning, error)
 ```
 
 ## Development
@@ -254,22 +311,24 @@ The pipeline runs sequentially; each stage caches output under `data/`:
 
 ```
 Input (package:version)
-  -> resolve_deps          -> data/dependencies/
+  -> resolve_deps          -> runs/<snip>/<label>/dependencies/
   -> produce_partial_cg    -> data/partial_callgraphs/     (PyCG static analysis)
-  -> pyxray_bridges        -> data/star_bridges/           (object layout bridge detection)
-  -> augment_partial_cg    -> data/augmented_partial_cg/
-  -> stitch                -> data/augstitched_cg/
-  -> pypi_unistitch        -> data/binary_callgraphs/      (Ghidra via pyhidra)
-  -> unify_cg_all_binary   -> data/unified_cg/
-  -> reachability          -> data/reached_cg/
+  -> pyxray_bridges        -> data/bridges/                (a package's bridges: object layout
+                                                            analysis + static ELF scan)
+  -> resolve_bridges       -> runs/<snip>/<label>/leaf_bridges/  (leaf bridges)
+  -> stitch                -> runs/<snip>/<label>/augstitched_cg/  (PyCG graphs + leaf bridges)
+  -> pypi_unistitch        -> data/cache/binary_cg/        (Ghidra via pyhidra, keyed by sha256)
+  -> unify_cg_all_binary   -> runs/<snip>/<label>/xlcg/
+  -> reachability          -> runs/<snip>/<label>/reached_cg/
 ```
 
 The dominant cost is Ghidra binary analysis (can take hours for large packages like `torch`).
 
 ### Key data formats (all JSON)
 
-- **star_bridges**: `{count, modules, jump_libs, bridges: [{pyname, cfunc, library}]}`
-- **Partial/unified CGs**: `{nodes: {id: {name, type}}, edges: {src: [dests]}}`
+- **bridges**: `{count, modules, jump_libs, lib_shas, bridges: [{pyname, cfunc, library, attrs, owners, kinds}]}`
+- **leaf bridges**: `{internal, external: [{pyname, cfunc, library}], ignored_libs, unresolved}`
+- **Partial/unified CGs**: `{nodes: {id: {name, package[, library]}}, edges: [[src, dst], ...]}`
 - **Reached CGs**: filtered subgraph showing only reachable code
 
 ### Project structure
@@ -295,14 +354,13 @@ pyproject.toml       Package metadata and build config
 - `data/install_source/` — source builds with debug flags (GDB bridge detection)
 - `data/install_solo/` — solo installs, no deps (PyCG top-level discovery)
 - `data/install_wheel/` — binary wheel installs of deps (ldd, Ghidra)
-- `data/dependencies/` — resolved dependency lists
+- `runs/<snip>/<label>/dependencies/` — a run's resolved dependency lists (`data/dependencies/` only for `--source-dir --requirements`)
 - `data/partial_callgraphs/` — PyCG static call graphs
-- `data/star_bridges/` — bridge cache (per package/version)
-- `data/bridges/` — GDB-based bridge candidates (xlcg pipeline)
-- `data/augmented_partial_cg/` — augmented Python call graphs
-- `data/augstitched_cg/` — stitched Python call graphs
-- `data/binary_callgraphs/` — Ghidra-extracted binary call graphs
-- `data/unified_cg/` — final cross-language call graphs (XLCGs)
-- `data/reached_cg/` — post-reachability XLCGs
-- `data/bridge_reach/` — native reachability from all bridges
-- `data/bloat/` — dependency bloat metrics
+- `data/bridges/` — a package's bridges (per package/version, shared by every run)
+- `runs/<snip>/<label>/leaf_bridges/` — a run's leaf bridges, one file per package
+- `runs/<snip>/<label>/augstitched_cg/` — the stitched Python call graphs, leaf bridges attached
+- `data/cache/binary_cg/{from-wheel,from-source,from-system}/` — Ghidra-extracted binary call graphs, keyed by the file's sha256 and shared by every run
+- `runs/<snip>/<label>/xlcg/xlcg.json` — the cross-language call graph (XLCG) of a run
+- `runs/<snip>/<label>/reached_cg/reached.json` — the reachable subgraph of a run's XLCG
+- `data/bridge_reach/<snip>/bridge_reach.json` — native reachability from all bridges (per package, shared by every run)
+- `runs/<snip>/<label>/bloat/bloat.json` — dependency bloat metrics

@@ -93,7 +93,7 @@ This section lists system requirements for running PyXray without Docker. Using 
 ### Ghidra
 
 - Ghidra 11.2.1 (download from [GitHub releases](https://github.com/NationalSecurityAgency/ghidra/releases/tag/Ghidra_11.2.1_build))
-- Must build native components: `cd /path/to/ghidra/support/gradle && gradle buildNatives`
+- The release ships prebuilt native components (`decompile`, `sleigh`) that need only GLIBC_2.14; `gradle buildNatives` is not required
 - Set environment variable: `export GHIDRA_INSTALL_DIR=/path/to/ghidra`
 
 ### GDB
