@@ -6,6 +6,8 @@ import logging
 import inspect
 import importlib
 
+from pyxray.utils import normalize_name
+
 from stdlib_list import stdlib_list
 
 STD_MODULES = stdlib_list('.'.join(sys.version.split('.')[:2]))
@@ -89,7 +91,61 @@ def parse_args():
         default=None,
         help=("Provide stats output file path"),
     )
+    p.add_argument(
+        "-b",
+        "--leaf-bridges",
+        action="append",
+        default=[],
+        metavar="NAME:VERSION=PATH",
+        help=("A package's leaf_bridges.json, labelled with the package "
+              "whose graph it was resolved from; its bridges are attached "
+              "to the namespaces they name (repeatable)"),
+    )
     return p.parse_args()
+
+
+def package_key(spec):
+    """`Name:1.0` -> `name:1.0`: a dependency spec, a `tl2pkg` value and a
+    graph's `product:version` name one package the same way."""
+    name, _, version = spec.rpartition(':')
+    return f"{normalize_name(name)}:{version}"
+
+
+def bridges_by_namespace(leaf_bridges):
+    """{package: {namespace: [{symbol, library}]}} from (package, table)
+    pairs of leaf-bridges tables.
+
+    A leaf bridge's `pyname` is the PyCG namespace it was resolved from,
+    spelled as in its package's graph (internal `/M/attr`, external
+    `//M//M.attr`). Namespaces are only unique within one graph: an app's
+    `/util/helper` and another wheel's `/util/helper` are two nodes, so the
+    table is keyed by the package too."""
+    out = {}
+    for package, table in leaf_bridges:
+        ns2b = out.setdefault(package_key(package), {})
+        for b in table.get('internal', []) + table.get('external', []):
+            simple = {'symbol': b['cfunc'], 'library': b['library']}
+            lst = ns2b.setdefault(b['pyname'], [])
+            if simple not in lst:
+                lst.append(simple)
+    return out
+
+
+def load_leaf_bridges(specs):
+    """`name:version=path` (or a path whose table says `package`)."""
+    tables = []
+    for spec in specs:
+        package, sep, path = spec.partition('=')
+        if not sep:
+            package, path = None, spec
+        with open(path) as f:
+            table = json.load(f)
+        package = package or table.get('package')
+        if not package:
+            raise ValueError(
+                f"leaf bridges {path}: no package; pass NAME:VERSION={path}")
+        tables.append((package, table))
+    return bridges_by_namespace(tables)
 
 
 def get_import_name_pairs(import_name):
@@ -124,9 +180,23 @@ def mod_path_to_fqn(mod_path, root_dir):
     return fqn
 
 
+def node_name(ns):
+    """`/a.b/c()` -> `a.b.c`, and a module `/a.b/` -> `a.b`."""
+    return ns.removesuffix('()').replace('/', '.').strip('.')
+
+
 class MyStitcher():
-    def __init__(self, cg_paths, tl2pkg_path, output_file, sysdir_path, stats_file):
+    def __init__(self, cg_paths, tl2pkg_path, output_file, sysdir_path,
+                 stats_file, bridges=None):
         self.sysdir_path = sysdir_path
+        # {package: {namespace: [{symbol, library}]}}: the run's leaf bridges
+        self.bridges = bridges or {}
+        # per package: [(namespace, node index)] and its module keys, for
+        # attaching external bridges in the owner's graph only
+        self.pkg_ns = {}
+        self.pkg_modules = {}
+        self.num_bridged_nodes = 0
+        self.num_bridge_nodes_created = 0
         self.cg_paths = set(cg_paths)
         self.tl2pkg_path = tl2pkg_path
         self.output_file = output_file
@@ -160,7 +230,10 @@ class MyStitcher():
             with open(tl2pkg_path, 'r') as infile:
                 tl2pkg_raw = json.loads(infile.read())
             for tl, pkg in tl2pkg_raw.items():
-                self.tl2pkg[tl] = pkg.split
+                self.tl2pkg[tl] = pkg
+        self.pkg2tl = {}
+        for tl, pkg in self.tl2pkg.items():
+            self.pkg2tl.setdefault(package_key(pkg), []).append(tl)
 
     def get_and_bump_idx(self):
         ret = self.next_index
@@ -183,19 +256,22 @@ class MyStitcher():
             version = cg['version']
             package = name + ':' + version
             self.pkg2cg = cg
+            key = package_key(package)
+            table = self.bridges.get(key, {})
+            pkg_ns = self.pkg_ns.setdefault(key, [])
             internal_modules = cg['modules']['internal']
+            self.pkg_modules.setdefault(key, set()).update(internal_modules)
             for km, vm in internal_modules.items():
                 for kn, vn in vm['namespaces'].items():
                     oldidx = int(kn)
                     ns = vn['namespace']
                     meta = vn['metadata']
-                    newname = ns.replace('/', '.').lstrip('.').rstrip('.').removesuffix('()')
+                    newname = node_name(ns)
 
-                    newmetadata = {'package': package}
-                    if 'bridges' in meta.keys():
-                        newmetadata['bridges'] = meta['bridges']
-                    else:
-                        newmetadata['bridges'] = None
+                    newmetadata = {'package': package,
+                                   'bridges': self.node_bridges(table, ns)}
+                    if newmetadata['bridges']:
+                        self.num_bridged_nodes += 1
 
                     newidx = self.get_and_bump_idx()
                     newnode = {'URI': newname, 'metadata': newmetadata}
@@ -203,6 +279,7 @@ class MyStitcher():
                     self.idx2n[newidx] = newname
                     self.n2idx[newname] = newidx
                     oldidx2newidx[oldidx] = newidx
+                    pkg_ns.append((ns, newidx))
 
             internal_calls = cg["graph"]["internalCalls"]
             for call in internal_calls:
@@ -278,6 +355,86 @@ class MyStitcher():
         fqn = modname + '.' + qualname
         return fqn
 
+
+    @staticmethod
+    def node_bridges(table, ns):
+        """The leaf bridges of an internal namespace of the package whose
+        `table` it is. A name the candidate path made from a dotted prefix
+        has no `()` even where the graph's namespace has one."""
+        found = list(table.get(ns) or [])
+        if ns.endswith('()'):
+            for b in table.get(ns[:-2]) or []:
+                if b not in found:
+                    found.append(b)
+        return found or None
+
+    def _new_node(self, key, package, ns, bridges=None):
+        idx = self.get_and_bump_idx()
+        name = node_name(ns)
+        self.final_nodes[str(idx)] = {
+            'URI': name, 'metadata': {'package': package, 'bridges': bridges}}
+        self.idx2n[idx] = name
+        self.n2idx[name] = idx
+        self.pkg_ns[key].append((ns, idx))
+        return idx
+
+    def attach_external_bridges(self):
+        """A leaf bridge named by an external name (`//M//M.a.b`, a call
+        into another package's native object) lands in the graph of the
+        package owning top level `M` (`tl2pkg`), exactly where augment put
+        it: on every namespace of that graph whose dotted form, prefixed
+        with `M` when it starts with none of the package's top levels, is
+        `M.a.b` or `M.a.b()`; when there is none, on a namespace
+        `/M/a.b()` created in that graph, after the module `/M/` when the
+        graph has no such module. A name whose top level no stitched
+        package owns, or a `dlopen:` library, is skipped."""
+        for table_pkg, table in self.bridges.items():
+            for pyname, bridges in table.items():
+                if not pyname.startswith('//') or not bridges:
+                    continue
+                self._attach_external(pyname, bridges)
+
+    def _attach_external(self, pyname, bridges):
+        squashed = pyname.split('//')[-1]
+        tl = pyname.split('//')[1].split('.')[0]
+        if tl.startswith('dlopen:'):
+            log.debug(f'External bridge {pyname} targets a dlopen library')
+            return
+        owner = self.tl2pkg.get(tl)
+        key = package_key(owner) if owner else None
+        if key not in self.pkg_ns:
+            log.error(f'No package found for top-level import {tl!r} of '
+                      f'external bridge {pyname}')
+            return
+        tls = self.pkg2tl.get(key, [])
+        found = False
+        for ns, idx in list(self.pkg_ns[key]):
+            clean = ns.replace('/', '.').lstrip('.')
+            if not any(clean.startswith(t + '.') for t in tls):
+                clean = tl + '.' + clean
+            if clean in (squashed, squashed + '()'):
+                self._attach(idx, bridges)
+                found = True
+        if found:
+            return
+        package = self.final_nodes[str(self.pkg_ns[key][0][1])][
+            'metadata']['package'] if self.pkg_ns[key] else owner
+        modname = '/' + tl + '/'
+        if modname not in self.pkg_modules[key]:
+            self.pkg_modules[key].add(modname)
+            self._new_node(key, package, modname)
+            self.num_bridge_nodes_created += 1
+        ns = modname + '.'.join(squashed.split('.')[1:]) + '()'
+        self._new_node(key, package, ns, list(bridges))
+        self.num_bridge_nodes_created += 1
+        self.num_bridged_nodes += 1
+
+    def _attach(self, idx, bridges):
+        meta = self.final_nodes[str(idx)]['metadata']
+        have = meta.get('bridges') or []
+        if not have:
+            self.num_bridged_nodes += 1
+        meta['bridges'] = have + [b for b in bridges if b not in have]
 
     def resolve_externals(self):
         for cg in self.cgs:
@@ -403,12 +560,16 @@ class MyStitcher():
         log.info(f'SYS_PATH = {sys.path}')
         self.load_callgraphs()
         self.add_internal()
+        self.attach_external_bridges()
         self.resolve_externals()
 
         log.info(f'NUM_EXTERNALS_FOUND = {self.num_externals_found}')
         log.info(f'NUM_EXTERNALS_MISSING = {self.num_externals_missed}')
         log.info(f'NUM_EXTERNALS_IGNORED = {self.num_externals_ignored}')
         log.info(f'NUM_NONE_DST_EDGES = {self.num_None_dst}')
+        log.info(f'NODES_WITH_BRIDGES = {self.num_bridged_nodes} '
+                 f'(created for external names: '
+                 f'{self.num_bridge_nodes_created})')
         log.debug(f'Pynames not found:')
 
         for n in sorted(list(self.pynames_not_found)):
@@ -435,7 +596,9 @@ def main():
         log.error(f'No sysdir path provided')
         sys.exit(1)
 
-    stitcher = MyStitcher(args.call_graph_paths, args.toplevel, args.output, args.sysdir, args.statsfile)
+    stitcher = MyStitcher(args.call_graph_paths, args.toplevel, args.output,
+                          args.sysdir, args.statsfile,
+                          bridges=load_leaf_bridges(args.leaf_bridges))
     stitcher.stitch()
 
 if __name__ == "__main__":
