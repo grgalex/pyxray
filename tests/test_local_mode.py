@@ -243,8 +243,6 @@ class TestGhidraWarmUp:
     @pytest.fixture(autouse=True)
     def _cold(self, monkeypatch):
         from pyxray import utils
-        from pyxray import paths
-        from pyxray import ghidra
         monkeypatch.setattr(ghidra, "_STARTED", False)
         self.calls = []
         monkeypatch.setattr(
@@ -253,8 +251,6 @@ class TestGhidraWarmUp:
 
     def test_runs_once_before_a_parallel_batch(self):
         from pyxray import utils
-        from pyxray import paths
-        from pyxray import ghidra
         assert ghidra.warm_up(pending=3, workers=4) is True
         assert len(self.calls) == 1
         assert "pyhidra.start()" in self.calls[0][-1]
@@ -263,8 +259,6 @@ class TestGhidraWarmUp:
 
     def test_nothing_to_race(self):
         from pyxray import utils
-        from pyxray import paths
-        from pyxray import ghidra
         assert ghidra.warm_up(pending=1, workers=8) is False
         assert ghidra.warm_up(pending=5, workers=1) is False
         assert ghidra.warm_up(pending=0, workers=8) is False
@@ -272,8 +266,6 @@ class TestGhidraWarmUp:
 
     def test_failure_is_a_warning(self, monkeypatch):
         from pyxray import utils
-        from pyxray import paths
-        from pyxray import ghidra
         from pyxray.utils import PyXrayError
 
         def boom(opts, timeout=None, shell=False):
@@ -285,8 +277,6 @@ class TestGhidraWarmUp:
     def test_bridge_reach_warms_up_for_its_uncached_libraries(
             self, tmp_path, monkeypatch):
         from pyxray import utils
-        from pyxray import paths
-        from pyxray import ghidra
         from pyxray.bridge_reach import BridgeReachAnalyzer
         install = tmp_path / "site"
         (install / "x").mkdir(parents=True)

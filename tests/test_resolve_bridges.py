@@ -870,8 +870,6 @@ def test_xlcg_stitches_pycg_graphs_with_the_leaf_bridges(tmp_path,
     """No augmented copy of any graph: the stitcher gets PyCG's files and
     every package's leaf-bridges file."""
     from pyxray import utils as u
-    from pyxray import paths
-    from pyxray import ghidra
     s = TestBridgesFromFlag()._stitcher(tmp_path, 'bridges')
     s.augstitched_cg_dir = os.path.join(s.run_dir, 'augstitched_cg')
     s.augstitched_cg_path = os.path.join(s.augstitched_cg_dir, 'a.json')
