@@ -1,0 +1,175 @@
+# syntax=docker/dockerfile:1.7
+# pyxray-target — run PyXray *inside* a deployment image.
+#
+# Purpose: a deployment-faithful XLCG. Bridge detection imports the deployed
+# extension modules under the deployment's own interpreter, `ldd` resolves
+# against the deployment's own shared libraries, and Ghidra disassembles
+# exactly those files. Nothing is fetched from PyPI for the target
+# (PyXray local mode, --install-dir); only the analysis toolchain is added.
+#
+# Three kinds of thing are added, and the distinction is the whole design:
+#
+#   1. Self-contained upstream artifacts, pinned by sha256 and downloaded
+#      here: the JDK and Ghidra. Both are built against an ancient glibc
+#      (Ghidra's natives need GLIBC_2.14, Temurin's libjvm GLIBC_2.15), so
+#      they run on any glibc distribution without matching it. They own no
+#      distribution package, so they cannot perturb the dpkg gate.
+#
+#   2. Packages from the TARGET's own package manager (gdb, sudo, a font).
+#      These must be the target's: gdb ptraces the deployed interpreter, and
+#      a foreign libc-linked binary would make the image unrepresentative.
+#      scripts/install-packages.sh maps logical names per distribution.
+#
+#   3. PyXray and its Python dependencies, pip-installed into a plain
+#      directory (/opt/pyxray/lib) put on PYTHONPATH. Not a virtualenv: a
+#      venv would make sys.executable a venv symlink rather than the
+#      deployment's own interpreter, and it buys nothing here — PyXray
+#      invokes every helper as `sys.executable -m <module>`, never through a
+#      console script.
+#
+# Everything the analysis adds lives under /opt/pyxray, which is what
+# pyxray.tools.scan_manifest checks against with --tool-prefix: an analysed
+# binary found under it means the toolchain leaked into the results.
+#
+# Build (prefer scripts/build-target-image.sh, which also runs the gate):
+#   docker build -f Dockerfile.target \
+#       --build-arg TARGET_IMAGE=myapp:1.2.3 \
+#       --build-arg UID=$(id -u) -t pyxray-target:myapp .
+#
+# Invariants the caller should verify (see docs/deployment-scan.md):
+#   - dpkg-query -W: every package of TARGET_IMAGE keeps its exact version;
+#   - nothing under the deployment's own paths (e.g. /srv) is modified.
+
+ARG TARGET_IMAGE
+FROM ${TARGET_IMAGE}
+
+ARG UID=1000
+
+# --- 1. pinned upstream artifacts -----------------------------------------
+# Ghidra ships prebuilt linux_x86_64 natives (decompile, sleigh) that require
+# only GLIBC_2.14; they do NOT need rebuilding for the target's distribution.
+ARG GHIDRA_URL=https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.2.1_build/ghidra_11.2.1_PUBLIC_20241105.zip
+ARG GHIDRA_SHA=ce4db5117da0fbaf8f33863fec4f40902f754f06b68945a59fb1c0f9b1bc461c
+ARG GHIDRA_DIR=ghidra_11.2.1_PUBLIC
+# Temurin's Linux x64 builds target an old glibc (libjvm.so: GLIBC_2.15), so
+# this JDK runs on anything from bookworm upwards. A JDK taken from an
+# Ubuntu 24.04 image does not: its libjvm.so needs GLIBC_2.38.
+ARG JDK_URL=https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.5%2B11/OpenJDK21U-jdk_x64_linux_hotspot_21.0.5_11.tar.gz
+ARG JDK_SHA=3c654d98404c073b8a7e66bffb27f4ae3e7ede47d13284c132d40a83144bfd8c
+
+# --- 2. target-supplied packages ------------------------------------------
+# WITH_BUILD_TOOLS=1 adds compilers and -dev headers so that
+# `pyxray ... --syms-from-source` can source-build the deployed dependencies
+# (for symbol names only). Adds packages; never changes existing ones.
+# BUILD_APT / BUILD_PIP: application-specific extras (space-separated package
+# names for the target's package manager / pip requirement specs for the tool
+# directory), supplied by scripts/build-target-image.sh --build-deps/--build-pip.
+ARG WITH_BUILD_TOOLS=0
+ARG BUILD_APT=
+ARG BUILD_PIP=
+# BUILD_SCRIPT: optional shell script (copied in by the caller as
+# build-extra.sh) run after the build tools are in place, for build-time
+# dependencies the distribution cannot provide at the required version
+# (e.g. a newer libavif than bookworm ships). It installs under /usr/local;
+# no distribution package is added or changed.
+ARG BUILD_SCRIPT=
+
+USER root
+SHELL ["/bin/sh", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_BREAK_SYSTEM_PACKAGES=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    VIRTUAL_ENV= \
+    PYTHONPATH=
+
+COPY scripts/install-packages.sh /opt/pyxray/install-packages.sh
+
+# gdb: bridge detection attaches to the analysis process. sudo: gdb attach and
+# in-container installs. unzip: Ghidra's release is a zip. python3-pip: to
+# populate /opt/pyxray/lib (Debian strips ensurepip from the system python).
+# fontconfig + a font: Ghidra's headless analyzers initialise AWT and abort an
+# analyzer with "Fontconfig head is null" when no font is installed.
+RUN sh /opt/pyxray/install-packages.sh \
+        gdb sudo ca-certificates unzip python3-pip fontconfig font
+
+RUN if [ "${WITH_BUILD_TOOLS}" = "1" ]; then \
+        sh /opt/pyxray/install-packages.sh \
+            cxx-toolchain python3-dev pkg-config cmake ninja swig \
+            gfortran patchelf \
+            libffi-dev libssl-dev zlib1g-dev libbz2-dev liblzma-dev libzstd-dev \
+            libjpeg-dev libtiff-dev libpng-dev libfreetype6-dev libopenjp2-7-dev \
+            liblcms2-dev libwebp-dev libharfbuzz-dev libfribidi-dev libxcb1-dev \
+            libxml2-dev libxslt1-dev libyaml-dev libopenblas-dev \
+            ${BUILD_APT}; \
+    fi
+
+ADD --checksum=sha256:${JDK_SHA} ${JDK_URL} /tmp/jdk.tar.gz
+RUN mkdir -p /opt/pyxray/jdk && \
+    tar -xzf /tmp/jdk.tar.gz -C /opt/pyxray/jdk --strip-components=1 && \
+    rm /tmp/jdk.tar.gz
+ENV JAVA_HOME=/opt/pyxray/jdk
+
+ADD --checksum=sha256:${GHIDRA_SHA} ${GHIDRA_URL} /tmp/ghidra.zip
+RUN unzip -q /tmp/ghidra.zip -d /tmp/ghidra-unpack && \
+    mv /tmp/ghidra-unpack/${GHIDRA_DIR} /opt/pyxray/ghidra && \
+    rm -rf /tmp/ghidra.zip /tmp/ghidra-unpack \
+           /opt/pyxray/ghidra/docs /opt/pyxray/ghidra/licenses \
+           /opt/pyxray/ghidra/Extensions/Eclipse && \
+    chmod +x /opt/pyxray/ghidra/ghidraRun
+ENV GHIDRA_INSTALL_DIR=/opt/pyxray/ghidra
+
+RUN if getent passwd ${UID} >/dev/null; then \
+        usermod -l pyxray -d /home/pyxray -m "$(getent passwd ${UID} | cut -d: -f1)"; \
+    else \
+        useradd -m -u ${UID} -s /bin/bash pyxray; \
+    fi && \
+    echo 'pyxray ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/pyxray && \
+    chmod 0440 /etc/sudoers.d/pyxray
+# pyhidra installs its plugin into the Ghidra directory on first launch.
+RUN chown -R ${UID} /opt/pyxray/ghidra
+
+# --- 3. PyXray and its Python dependencies --------------------------------
+# A plain directory on PYTHONPATH, not a venv: `python3` stays the
+# deployment's interpreter, with no symlink indirection in sys.executable.
+COPY PyCG/ /opt/pyxray/src/PyCG
+COPY ghidra-callgraph/ /opt/pyxray/src/ghidra-callgraph
+COPY pyproject.toml /opt/pyxray/src/pyxray/pyproject.toml
+COPY pyxray/ /opt/pyxray/src/pyxray/pyxray/
+RUN python3 -m pip install --no-cache-dir --target /opt/pyxray/lib \
+        'setuptools<82' wheel pyhidra ghidra-stubs \
+        /opt/pyxray/src/PyCG /opt/pyxray/src/ghidra-callgraph \
+        '/opt/pyxray/src/pyxray/[dev]'
+
+RUN if [ "${WITH_BUILD_TOOLS}" = "1" ] && [ -n "${BUILD_PIP}" ]; then \
+        python3 -m pip install --no-cache-dir --target /opt/pyxray/lib ${BUILD_PIP}; \
+    fi
+
+COPY build-extra.sh* /opt/pyxray/
+RUN if [ "${WITH_BUILD_TOOLS}" = "1" ] && [ -n "${BUILD_SCRIPT}" ] \
+        && [ -f /opt/pyxray/build-extra.sh ]; then \
+        sh -eux /opt/pyxray/build-extra.sh; \
+    fi
+
+# PYXRAY_TOOL_PREFIX tells analyze_candidates which paths belong to the
+# toolchain rather than to the target (see tool_prefixes()).
+ENV PYTHONPATH=/opt/pyxray/lib \
+    PYXRAY_TOOL_PREFIX=/opt/pyxray \
+    PATH=/opt/pyxray/lib/bin:/opt/pyxray/jdk/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Fail the build here rather than 40 minutes into a scan: the JVM is the part
+# that is sensitive to the target's glibc, and Ghidra cannot start without it.
+RUN java -version && \
+    python3 -c "import pyxray, pycg, pyhidra; print('pyxray toolchain importable')" && \
+    /opt/pyxray/ghidra/Ghidra/Features/Decompiler/os/linux_x86_64/decompile </dev/null 2>&1 \
+        | grep -qiE "not found|cannot open shared" \
+        && { echo "Ghidra decompiler cannot run on this image" >&2; exit 1; } || true
+
+# Baseline for the scan manifest: the target's package list *before* our additions
+# is captured by the runner from TARGET_IMAGE; here we only record ours.
+RUN (dpkg-query -W || rpm -qa || apk info -v || true) > /opt/pyxray/pkg-analysis-image.txt 2>/dev/null
+
+USER pyxray
+ENV HOME=/home/pyxray
+WORKDIR /home/pyxray
+ENTRYPOINT ["/bin/bash"]
+CMD []
