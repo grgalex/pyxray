@@ -1,11 +1,10 @@
 import os
-import copy
 import json
 import logging
+import re
 import subprocess
 from pathlib import Path
 
-from pyxray import stitch
 from pyxray import utils
 from pyxray.utils import PyXrayError, normalize_name, namesnip
 from pyxray.installer import PackageInstaller
@@ -32,40 +31,66 @@ class PartialCallgraphGenerator:
     def install_solo(self):
         self.installer.install_solo(self.product, self.version)
 
-    def find_toplevel_dir(self):
+    def find_toplevel_dirs(self):
+        """Return the solo-dir paths of every top-level import name.
+
+        A distribution may ship several top-level packages (e.g. a Django
+        project with apps as sibling directories); all of them belong to
+        the product and must be analysed.
+        """
         solo_d = self.installer.solo_dir(self.product, self.version)
         top_levels = PackageInstaller.find_top_levels(solo_d, self.product)
 
-        if not top_levels:
-            return None
+        paths = []
+        for tl in top_levels or []:
+            candidate = os.path.join(solo_d, tl)
+            if os.path.exists(candidate):
+                paths.append(candidate)
+                continue
+            # Check if it's a file (e.g. single .py or .so)
+            for item in os.listdir(solo_d):
+                if item.split('.')[0] == tl:
+                    paths.append(os.path.join(solo_d, item))
+                    break
+        return paths
 
-        tl = top_levels[0]
-        candidate = os.path.join(solo_d, tl)
-        if os.path.exists(candidate):
-            return candidate
-
-        # Check if it's a file (e.g. single .py or .so)
-        for item in os.listdir(solo_d):
-            base = item.split('.')[0]
-            if base == tl:
-                return os.path.join(solo_d, item)
-
-        return None
+    def find_toplevel_dir(self):
+        dirs = self.find_toplevel_dirs()
+        return dirs[0] if dirs else None
 
     def generate_callgraph(self):
         log.info(f'Generating partial callgraph for package {self.package}')
 
         utils.create_dir(self.partial_cg_dir)
-        package_path = Path(self.top_level_dir)
-        if not package_path.name.endswith(".py"):
-            files_list = self._get_python_files(package_path)
+        if len(self.top_level_dirs) > 1:
+            # Several top-level packages: the solo dir is the package root
+            # so PyCG names modules `<toplevel>.<module>` for each of them.
+            package_path = Path(
+                self.installer.solo_dir(self.product, self.version))
+            files_list = []
+            for d in self.top_level_dirs:
+                dp = Path(d)
+                if dp.name.endswith(".py"):
+                    files_list.append(dp.as_posix())
+                else:
+                    files_list.extend(self._get_python_files(dp))
+            log.info(f'{len(self.top_level_dirs)} top-level packages, '
+                     f'{len(files_list)} python files')
         else:
-            files_list = [package_path.as_posix()]
+            package_path = Path(self.top_level_dir)
+            if not package_path.name.endswith(".py"):
+                files_list = self._get_python_files(package_path)
+            else:
+                files_list = [package_path.as_posix()]
 
-        if (package_path / "__init__.py").exists():
-            package_path = package_path.parent
+            if (package_path / "__init__.py").exists():
+                package_path = package_path.parent
 
-        max_iter = '-1' if self.is_app else '1'
+        if self.is_app:
+            max_iter = str(getattr(self.installer, 'app_max_iter', 1))
+        else:
+            max_iter = '1'
+        log.info(f'PyCG max-iter for {self.product}: {max_iter}')
 
         cmd_base = [
             'python3', '-u', '-m', 'pycg',
@@ -78,6 +103,13 @@ class PartialCallgraphGenerator:
             '--timestamp', '0',
             '--output', self.partial_cg_path,
         ]
+        # 0 (the default) means no limit; PyCG only ever stops iterating
+        # early, it always writes a cg.json, and it records `incomplete` in
+        # the FASTEN output when it did stop early.
+        budget = getattr(self.installer, 'pycg_time_budget', 0) or 0
+        if budget > 0:
+            cmd_base += ['--time-budget', str(budget)]
+            log.info(f'PyCG time budget for {self.product}: {budget}s')
         cmd = cmd_base + files_list
 
         log.info(cmd)
@@ -102,6 +134,85 @@ class PartialCallgraphGenerator:
                 f'PyCG failed to produce callgraph for {self.package} (exit {ret})')
 
         log.info(f'Wrote partial callgraph to {self.partial_cg_path}')
+        self.check_incomplete()
+        self.check_module_coverage(package_path)
+
+    def check_incomplete(self):
+        """Warn when PyCG stopped iterating because its budget ran out.
+
+        The graph is still sound -- PyCG's iterative phases only ever add
+        names and edges -- but it is a fixpoint-in-progress, so calls that
+        another iteration would have resolved are simply missing.
+        """
+        try:
+            with open(self.partial_cg_path) as f:
+                incomplete = json.load(f).get('incomplete')
+        except (OSError, ValueError):
+            return None
+        if incomplete:
+            log.warning(
+                f'PyCG hit its time budget of '
+                f'{incomplete.get("timeBudgetSeconds")}s on {self.package} '
+                f'during {incomplete.get("phase")} after '
+                f'{incomplete.get("iterations")} iteration(s): the call graph '
+                f'is a sound but less precise fixpoint-in-progress')
+        return incomplete
+
+    # PyCG analyses one entry point at a time and used to swallow every
+    # exception per entry point, so a module that crashed mid-analysis still
+    # appeared in the FASTEN output -- holding nothing but its own namespace,
+    # with no error anywhere. The only sign left is the shape of the result:
+    # a source file full of `def`s whose module declares none. Count them.
+    EMPTY_MODULE_MIN_DEFS = 3
+    _DEF_RE = re.compile(r'^[ \t]*(?:async[ \t]+)?def[ \t]|^[ \t]*class[ \t]',
+                         re.M)
+
+    def check_module_coverage(self, package_path):
+        """Warn about internal modules that kept only the module namespace.
+
+        Returns the list of `(module uri, number of def/class lines)` found,
+        worst first. Purely diagnostic: nothing is raised, because a module
+        legitimately may define nothing.
+        """
+        try:
+            with open(self.partial_cg_path) as f:
+                cg = json.load(f)
+        except (OSError, ValueError) as exc:
+            log.warning(f'Cannot re-read {self.partial_cg_path} for the '
+                        f'coverage check: {exc}')
+            return []
+
+        internal = (cg.get('modules') or {}).get('internal') or {}
+        root = str(package_path)
+        dropped = []
+        for uri, mod in internal.items():
+            if len(mod.get('namespaces') or {}) > 1:
+                continue
+            src = mod.get('sourceFile')
+            if not src:
+                continue
+            path = src if os.path.isabs(src) else os.path.join(root, src)
+            try:
+                with open(path, errors='replace') as f:
+                    text = f.read()
+            except OSError:
+                continue
+            ndefs = len(self._DEF_RE.findall(text))
+            if ndefs >= self.EMPTY_MODULE_MIN_DEFS:
+                dropped.append((uri, ndefs))
+
+        dropped.sort(key=lambda item: -item[1])
+        for uri, ndefs in dropped:
+            log.warning(
+                f'PyCG kept only the module namespace for {uri} of '
+                f'{self.package}, but its source defines {ndefs} '
+                f'functions/classes: its analysis failed and the call graph '
+                f'has no edge into it (check PyCG WARNINGs above)')
+        if dropped:
+            log.warning(
+                f'{len(dropped)} of {len(internal)} internal modules of '
+                f'{self.package} lost all their definitions')
+        return dropped
 
     def _should_include(self, file_path, excluded_dirs):
         return not any(excluded_dir in file_path.parts[:-1]
@@ -109,84 +220,19 @@ class PartialCallgraphGenerator:
 
     def _get_python_files(self, package):
         excluded_dirs = []
-        return [x.resolve().as_posix().strip()
-                for x in package.glob("**/*.py")
-                if self._should_include(x, excluded_dirs)]
+        # Do not resolve symlinks: solo dirs created from --install-dir are
+        # symlinks into the user's site-packages, and PyCG derives module
+        # names from the path relative to --package.
+        #
+        # Sorted: PyCG visits the files in the order given, and under
+        # --max-iter 1 a name resolves only if its definition was visited
+        # first. glob() returns directory order, which differs between
+        # two copies of the same install.
+        return sorted(x.absolute().as_posix().strip()
+                      for x in package.glob("**/*.py")
+                      if self._should_include(x, excluded_dirs))
 
-    def fix_externals(self, so_search_dir=None):
-        scan_dir = so_search_dir if so_search_dir else self.top_level_dir
-        tl = Path(scan_dir)
-        tl_name = os.path.basename(scan_dir)
-        if not tl.is_dir():
-            return
-
-        files = [str(x) for x in tl.rglob('*')]
-
-        with open(self.partial_cg_path, 'r') as infile:
-            cg_orig = json.loads(infile.read())
-
-        cg = copy.deepcopy(cg_orig)
-
-        must_convert_idxs = []
-        for km, vm in cg_orig['modules']['external'].items():
-            for kn, vn in vm['namespaces'].items():
-                ns = vn['namespace']
-                extname = ns.split("//")[-1]
-                parts = extname.split('.')
-                pn = parts[0]
-                possible_namesnips = ['/' + pn + '.']
-                for p in parts[1:]:
-                    pn += '/' + p
-                    possible_namesnips.append(pn + '.')
-
-                found = False
-                f = None
-                for n in possible_namesnips:
-                    for f in files:
-                        if n in f and f.endswith('.so'):
-                            found = True
-                            break
-                    if found:
-                        break
-
-                if found:
-                    mod_path = f
-                    root_dir = scan_dir
-                    mod_fqn = stitch.mod_path_to_fqn(mod_path, root_dir)
-
-                    log.info(f'External ns {ns}, namesnip {n} matches file {f}')
-                    newname = '/' + tl_name + '/' + mod_fqn + '.' + \
-                              ".".join(extname.split('.')[1:])
-                    new_ns = {"namespace": newname, "metadata": vn['metadata']}
-                    log.info(f'Adding {new_ns} to internals')
-                    if 'FFI' in cg['modules']['internal']:
-                        cg['modules']['internal']['FFI']['namespaces'][kn] = new_ns
-                    else:
-                        cg['modules']['internal']['FFI'] = {
-                            'namespaces': {kn: new_ns}}
-
-                    must_convert_idxs.append(kn)
-                    log.info(f'Deleting ns {vn}')
-                    del cg['modules']['external'][km]['namespaces'][kn]
-
-        new_internal_calls = cg['graph']['internalCalls']
-        orig_external_calls = cg['graph']['externalCalls']
-        new_ext_calls = []
-
-        for call in orig_external_calls:
-            dst = call[1]
-            if dst in must_convert_idxs:
-                new_internal_calls.append(call)
-            else:
-                new_ext_calls.append(call)
-
-        cg['graph']['internalCalls'] = new_internal_calls
-        cg['graph']['externalCalls'] = new_ext_calls
-
-        with open(self.partial_cg_path, 'w') as outfile:
-            outfile.write(json.dumps(cg, indent=2))
-
-    def process(self, source_base_dir=None):
+    def process(self):
         if os.path.exists(self.partial_cg_path) and not self.installer.always:
             log.info(f'Callgraph for {self.package} already exists at '
                      f'{self.partial_cg_path}')
@@ -194,29 +240,18 @@ class PartialCallgraphGenerator:
 
         self.install_solo()
 
-        self.top_level_dir = self.find_toplevel_dir()
-        log.info(f'Top-level dir: {self.top_level_dir}')
+        self.top_level_dirs = self.find_toplevel_dirs()
+        self.top_level_dir = (self.top_level_dirs[0]
+                              if self.top_level_dirs else None)
+        log.info(f'Top-level dirs: {self.top_level_dirs}')
         if self.top_level_dir is None:
             raise PyXrayError(
                 f'No top-level dir/file found for {self.package}')
 
         self.generate_callgraph()
 
-        so_search_dir = None
-        if source_base_dir:
-            tl_name = os.path.basename(self.top_level_dir)
-            candidate = os.path.join(source_base_dir, tl_name)
-            if os.path.isdir(candidate):
-                so_search_dir = candidate
-                log.info(f'Using source-built .so files from {so_search_dir}')
-            else:
-                log.info(f'Source dir {candidate} not found, '
-                         f'falling back to solo dir')
-        self.fix_externals(so_search_dir=so_search_dir)
 
-
-def do_single(package, git_root, installer, is_app=False,
-              source_base_dir=None):
+def do_single(package, git_root, installer, is_app=False):
     PartialCallgraphGenerator(
         package, is_app, git_root, installer
-    ).process(source_base_dir=source_base_dir)
+    ).process()
