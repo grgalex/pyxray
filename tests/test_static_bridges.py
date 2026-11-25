@@ -609,7 +609,7 @@ class TestDetectorStaticScan:
 
     def _detector(self, tmp_path, monkeypatch, static_scan=True):
         from pyxray.installer import PackageInstaller
-        from pyxray.pyxray_bridges import BridgeDetector
+        from pyxray.bridges import BridgeDetector
         inst = PackageInstaller(str(tmp_path / 'r'))
         inst.always = False
         d = BridgeDetector('pkg', '1', inst.git_root, inst,
@@ -729,7 +729,7 @@ class TestStitcherStaticScan:
         assert not s._leaf_bridges_current(str(out))
 
     def test_reused_bridges_get_the_scan_added(self, tmp_path, monkeypatch):
-        from pyxray import pyxray_bridges, utils
+        from pyxray import bridges, utils
         s = self._stitcher(tmp_path, static_scan=True)
         so = tmp_path / 'tree' / 'pkg' / '_m.so'
         so.write_bytes(b'\x7fELF built once')
@@ -749,7 +749,7 @@ class TestStitcherStaticScan:
 
             def process(self, force=False, install=True):
                 calls.append(('walk',))
-        monkeypatch.setattr(pyxray_bridges, 'BridgeDetector', Walk)
+        monkeypatch.setattr(bridges, 'BridgeDetector', Walk)
         assert s.package_bridges('pkg:1', s.analysis_tree) == str(path)
         assert calls == [('new', 'pkg', True), ('ensure',)]
         calls.clear()
@@ -881,7 +881,7 @@ def test_default_of_every_constructor_is_the_scan():
     """The constructors' default is the scan too: a caller that never
     heard of the flag (the eval runners) gets the union."""
     import inspect
-    from pyxray.pyxray_bridges import BridgeDetector
+    from pyxray.bridges import BridgeDetector
     from pyxray.xlcg import XlcgPipeline
     from pyxray.bridge_reach import BridgeReachAnalyzer
     from pyxray.resolve_bridges import Resolver

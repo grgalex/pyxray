@@ -245,7 +245,7 @@ def _do_bridges_single(pkg_spec, git_root, always, jobs=1,
                        wheel_only=False, app=None, syms=False, run_label=None,
                        analysis_of=None, static_scan=True):
     """Run bridge detection for a single package."""
-    from pyxray.pyxray_bridges import BridgeDetector
+    from pyxray.bridges import BridgeDetector
 
     name, version = pkg_spec.split(':', 1)
     inst = PackageInstaller(git_root, always, jobs=jobs,

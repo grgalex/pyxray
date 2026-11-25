@@ -898,7 +898,7 @@ class TestBridgesWithAppDir:
     must never delete a tree it did not create."""
 
     def _detector(self, tmp_path, site_packages, app_dir):
-        from pyxray.pyxray_bridges import BridgeDetector
+        from pyxray.bridges import BridgeDetector
         inst = PackageInstaller(str(tmp_path / "r"), syms_from_source=True)
         inst.link_local(str(site_packages), "coreapp", "abc",
                         app_dir=str(app_dir))

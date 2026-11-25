@@ -35,7 +35,7 @@ import networkx as nx
 from pyxray import utils
 from pyxray import native_link
 from pyxray.utils import PyXrayError, namesnip
-from pyxray.pyxray_bridges import BridgeDetector
+from pyxray.bridges import BridgeDetector
 
 log = logging.getLogger(__name__)
 

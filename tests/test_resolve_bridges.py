@@ -613,7 +613,7 @@ class TestPackageBridges:
         so.parent.mkdir(parents=True)
         so.write_bytes(b'\x7fELF built once')
         walks = []
-        from pyxray import pyxray_bridges
+        from pyxray import bridges
 
         class Walk:
             def __init__(self, pkg, ver, git_root, installer,
@@ -626,7 +626,7 @@ class TestPackageBridges:
                 os.makedirs(os.path.dirname(self.path), exist_ok=True)
                 Path(self.path).write_text(json.dumps({'bridges': []}))
 
-        monkeypatch.setattr(pyxray_bridges, 'BridgeDetector', Walk)
+        monkeypatch.setattr(bridges, 'BridgeDetector', Walk)
         return s, so, walks
 
     def _write(self, path, so_sha):

@@ -40,7 +40,7 @@ class XlcgPipeline:
                               f"expected one of {', '.join(BRIDGES_FROM)}")
         self.bridges_from = bridges_from
         # Each package's bridges also carry what the static scan of its
-        # binaries found (pyxray_bridges.BridgeDetector), and the resolver
+        # binaries found (bridges.BridgeDetector), and the resolver
         # matches against those rows too; --no-static-scan turns both off
         self.static_scan = static_scan
         if not static_scan and bridges_from != 'bridges':
@@ -282,7 +282,7 @@ class XlcgPipeline:
         `lib_shas` match the files there, else the module walk is run on the
         tree the way `pyxray bridges` runs it, and written to the package's
         bridges path."""
-        from pyxray.pyxray_bridges import BridgeDetector
+        from pyxray.bridges import BridgeDetector
         pkg, ver = utils.pkg_name_to_tuple(dep)
         new = utils.package_bridges_path(self.git_root, pkg, ver)
         path = utils.existing_or_legacy(
