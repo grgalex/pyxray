@@ -40,7 +40,7 @@ def parse_args():
         "-o",
         "--output",
         default=None,
-        help=("Output file. Example --output bridges.json"),
+        help=("Output file. Example --output candidates.json"),
     )
     p.add_argument(
         "-i",

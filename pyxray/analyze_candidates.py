@@ -14,10 +14,77 @@ import tempfile
 from pathlib import Path
 
 from pyxray import objects
+from pyxray import utils
 
 log = logging.getLogger(__name__)
 
+# Libraries that are part of the analysis toolchain rather than the target.
+# A hop into one of these is not a bridge of the analysed package; it means an
+# import resolved to our own environment instead of the target's.
 EXCLUDE_LIBS = []
+# Realpaths of the analysed tree and of what its entries link to: a hop under
+# one of these is the target's, whatever tool prefix it also sits under.
+TARGET_PREFIXES = []
+
+
+def tool_prefixes():
+    """Directories belonging to the analysis toolchain, never to the target.
+
+    The interpreter itself, its standard library, and the environment PyXray's
+    own dependencies live in (a venv beside the deployment, or wherever this
+    module was imported from).
+    """
+    import sysconfig
+    prefixes = {os.path.realpath(sys.prefix), os.path.realpath(sys.base_prefix)}
+    for key in ('stdlib', 'platstdlib', 'purelib', 'platlib'):
+        path = sysconfig.get_paths().get(key)
+        if path:
+            prefixes.add(os.path.realpath(path))
+    prefixes.add(os.path.realpath(os.path.dirname(os.path.dirname(__file__))))
+    env = os.environ.get('PYXRAY_TOOL_PREFIX')
+    if env:
+        prefixes.add(os.path.realpath(env))
+    return sorted(prefixes)
+
+
+def isolate_import_path(sysdir, extra_paths):
+    """Make the target's files the only place an import can come from.
+
+    PyXray's own dependencies sit on sys.path (it has to import them to run),
+    so a module that exists both there and in the target resolves to ours: the
+    bridge is then attributed to a file the deployment does not contain, and is
+    silently dropped. Narrow sys.path to the analysed tree plus the standard
+    library, and forget every already-imported module that came from the
+    toolchain, so imports below can only find the target's code.
+
+    Returns the modules that were unloaded, for the record.
+    """
+    import sysconfig
+    stdlib = [p for p in (sysconfig.get_paths().get('stdlib'),
+                          sysconfig.get_paths().get('platstdlib'))
+              if p and os.path.isdir(p)]
+    dynload = os.path.join(stdlib[0], 'lib-dynload') if stdlib else None
+    if dynload and os.path.isdir(dynload):
+        stdlib.append(dynload)
+    sys.path[:] = [sysdir] + list(extra_paths) + stdlib
+
+    # Anything already imported from outside the narrowed path is stale: it
+    # came from somewhere this analysis no longer trusts. Forget it, so a
+    # later import of the same name finds the target's copy. PyXray's own
+    # modules stay, because they are running.
+    keep = ('pyxray', 'gdb')
+    allowed = tuple(os.path.realpath(p) + os.sep for p in sys.path if p)
+    unloaded = []
+    for name, module in list(sys.modules.items()):
+        if name.split('.')[0] in keep or name in sys.builtin_module_names:
+            continue
+        origin = getattr(module, '__file__', None)
+        if not origin:
+            continue
+        if not os.path.realpath(origin).startswith(allowed):
+            del sys.modules[name]
+            unloaded.append(name)
+    return sorted(unloaded)
 
 GDB_PYTHON_SCRIPT_HEADER = """
 import gdb
@@ -77,13 +144,22 @@ def parse_args():
         "-o",
         "--output",
         default=None,
-        help=("Output file. Example --output bridges.json"),
+        help=("Output file. Example --output leaf_bridges.json"),
     )
     p.add_argument(
         "-s",
         "--sysdir",
         default=None,
         help=("Optionally extend sys.path with this path. Example -s /tmp/mypackages"),
+    )
+    p.add_argument(
+        "-x",
+        "--extra-path",
+        action="append",
+        default=[],
+        help=("Additional sys.path entries needed to import the candidates "
+              "(e.g. a deployed application directory); libraries found "
+              "under these paths are NOT treated as part of --sysdir"),
     )
     p.add_argument(
         "-p",
@@ -255,6 +331,90 @@ class PyUFuncObject(ctypes.Structure):
         # (other fields aren't interesting here)
     ]
 
+def _is_pybind11_function(func, capsule):
+    """A pybind11 function is a builtin whose __self__ is the capsule that
+    holds its function record. A capsule's own methods (`cap.__dir__`,
+    `cap.__reduce__`) also have a capsule as __self__: Cython stores a
+    class's vtable in a `__pyx_vtable__` capsule, and reading that as a
+    function record produced rows of cdef functions, differently on each
+    run. The method's name tells them apart: pybind11 names are not
+    attributes of the capsule type."""
+    if type(capsule).__name__ != 'PyCapsule':
+        return False
+    return not hasattr(type(capsule), getattr(func, '__name__', '') or '')
+
+
+def _under(real, prefix):
+    return real == prefix or real.startswith(prefix.rstrip(os.sep) + os.sep)
+
+
+def _is_toolchain_library(library):
+    """True when a gdb hop landed in the analysis toolchain, not the target.
+
+    The target is decided first: a scan's data directory lives under the
+    pyxray checkout, and a `--syms-from-source` graft under data/install_source,
+    so "under a tool prefix" alone would discard every bridge into them (and
+    everything for a deployment under /usr). It did, silently: Pillow 37 -> 0.
+    """
+    real = os.path.realpath(library)
+    for entry in TARGET_PREFIXES:
+        if _under(real, entry):
+            return False
+    for entry in EXCLUDE_LIBS:
+        if _under(real, entry):
+            return True
+    return False
+
+
+def target_prefixes(sysdir):
+    """The analysed tree and, for a tree of symlinks, what they point at."""
+    prefixes = {os.path.realpath(sysdir)}
+    try:
+        entries = os.listdir(sysdir)
+    except OSError:
+        entries = []
+    for name in entries:
+        path = os.path.join(sysdir, name)
+        if os.path.islink(path):
+            real = os.path.realpath(path)
+            prefixes.add(real if os.path.isdir(real) else os.path.dirname(real))
+    return sorted(prefixes)
+
+
+def configure_library_filters(sysdir):
+    """Set TARGET_PREFIXES and EXCLUDE_LIBS for an analysis of `sysdir`,
+    which is what `_is_toolchain_library` decides by."""
+    global EXCLUDE_LIBS, TARGET_PREFIXES
+    TARGET_PREFIXES = target_prefixes(sysdir)
+    # a tool prefix that contains the target (the checkout holding data/)
+    # says nothing about a hop: it would exclude the target itself
+    target_real = os.path.realpath(sysdir)
+    EXCLUDE_LIBS = [str(Path(sys.executable).resolve())] + [
+        p for p in tool_prefixes() if not _under(target_real, p)]
+
+
+def _import_module_from_real_parent(name, sysdir):
+    """import_module(name), with a symlinked top-level imported from the
+    directory it really lives in.
+
+    OpenCV's loader compares realpath(sys.path[0]) with the real directory
+    of cv2 and, when they differ, inserts the latter and re-imports: in a
+    tree of symlinks that recursion fails ("recursion is detected") and
+    every cv2 name yields no object. Put the real parent first for the
+    duration of the import.
+    """
+    top = os.path.join(sysdir, name.split('.')[0])
+    if not os.path.islink(top):
+        return importlib.import_module(name)
+    real_parent = os.path.dirname(os.path.realpath(top))
+    saved = list(sys.path)
+    sys.path.insert(0, real_parent)
+    try:
+        return importlib.import_module(name)
+    finally:
+        sys.path[:] = saved
+
+
 def parse_gdb_line(line):
     ret = None
 
@@ -295,7 +455,9 @@ def get_import_name_pairs(import_name):
     return pairs
 
 class Analyzer():
-    def __init__(self, candidates_path, sysdir_path, output_file, package):
+    def __init__(self, candidates_path, sysdir_path, output_file, package,
+                 extra_paths=()):
+        self.extra_paths = list(extra_paths)
         with open(candidates_path, 'r') as infile:
             self.candidates = json.loads(infile.read())
         log.info(f"SYSDIR_PATH = {sysdir_path}")
@@ -307,17 +469,82 @@ class Analyzer():
         self.hops = []
         self.jump_libs = set()
         self.ignored_libs = set()
+        self._lib_index = None
+
+    def tree_relative(self, library):
+        """The tree-relative path of a library a hop landed in, or None.
+
+        gdb names the file the kernel mapped. In an analysis tree of
+        symlinks that is the symlink's target, and a top-level imported
+        from its real directory (cv2) maps its real path too; neither is
+        "under the sysdir", yet both are the tree's files. Look the real
+        path up in the index of the tree's libraries.
+        """
+        root = os.path.normpath(self.sysdir_path)
+        lib = os.path.normpath(library)
+        if os.path.commonpath([root, lib]) == root:
+            return os.path.relpath(lib, start=root)
+        return self.lib_index().get(os.path.realpath(lib))
+
+    def lib_index(self):
+        """realpath -> path relative to the analysed tree, for every .so in it.
+
+        /proc/self/maps names the file the kernel mapped; in a run's analysis
+        tree that is the symlink's target, while a bridge must carry the
+        tree-relative path Ghidra keyed its graph by.
+        """
+        if self._lib_index is None:
+            index = {}
+            for dirpath, _dirs, files in os.walk(self.sysdir_path,
+                                                 followlinks=True):
+                for fn in files:
+                    if not (fn.endswith('.so') or '.so.' in fn):
+                        continue
+                    full = os.path.join(dirpath, fn)
+                    index.setdefault(
+                        os.path.realpath(full),
+                        os.path.relpath(full, self.sysdir_path))
+            self._lib_index = index
+            log.debug(f"Indexed {len(index)} shared libraries under "
+                      f"{self.sysdir_path}")
+        return self._lib_index
+
+    def address_target(self, addr, maps):
+        """(library, call-graph node name) for an address gdb cannot name.
+
+        A stripped extension module keeps no symbol for its generated
+        bindings, so `info symbol` answers nothing and the bridge used to be
+        dropped. Ghidra names such a function after its address, which the
+        live mapping still gives us.
+        """
+        resolved = maps.resolve(addr)
+        if resolved is None:
+            return None
+        mapped_path, vaddr = resolved
+        if _is_toolchain_library(mapped_path):
+            self.ignored_libs.add(os.path.normpath(mapped_path))
+            return None
+        rel = self.lib_index().get(os.path.realpath(mapped_path))
+        if rel is None:
+            return None
+        delta = utils.ghidra_address_delta(
+            os.path.join(self.sysdir_path, rel))
+        if delta is None:
+            return None
+        return rel, utils.bincg_fun_node_name(vaddr, rel, delta)
 
     def check_bingo(self, obj, pyname):
         ret = 0
         if type(obj) == types.BuiltinFunctionType:
             ret = self.extract_cfunc_pycfunction(obj, pyname)
             x = getattr(obj, '__self__', None) # PyCapsule Object (if bingo)
-            if x is not None:
-                y = type(x) # PyCapsule Type (if bingo)
-                z = getattr(y, '__name__', None)
-                if z == 'PyCapsule':
-                    ret = self.extract_cfunc_pybind11(x, pyname)
+            if x is not None and _is_pybind11_function(obj, x):
+                ret = self.extract_cfunc_pybind11(x, pyname)
+        elif isinstance(obj, type):
+            # a class called at the site: its constructor slots
+            ret = self.extract_cfunc_type_slots(obj, pyname)
+        elif type(obj) == types.GetSetDescriptorType:
+            ret = self.extract_cfunc_getsetdescriptor(obj, pyname)
         elif type(obj) == types.MethodDescriptorType:
             ret = self.extract_cfunc_pymethoddescr(obj, pyname)
         elif type(obj) == types.MethodWrapperType:
@@ -330,6 +557,25 @@ class Analyzer():
             ret = self.extract_cfunc_numpy_ufunc(obj, pyname)
 
         return ret
+
+    def extract_cfunc_type_slots(self, obj, pyname):
+        """tp_new, tp_init and tp_call of a type: what a call of it runs."""
+        from pyxray.analyze_separate_so import PyTypeObject
+        type_struct = PyTypeObject.from_address(id(obj))
+        found = False
+        for slot in (type_struct.tp_new, type_struct.tp_init, type_struct.tp_call):
+            if slot is not None and self.decide_bridge(pyname, slot) == 0:
+                found = True
+        return 0 if found else -1
+
+    def extract_cfunc_getsetdescriptor(self, obj, pyname):
+        from pyxray.analyze_separate_so import PyGetSetDescrObject
+        gsd = PyGetSetDescrObject.from_address(id(obj)).d_getset[0]
+        found = False
+        for slot in (gsd.get, gsd.set) if gsd is not None else ():
+            if slot is not None and self.decide_bridge(pyname, slot) == 0:
+                found = True
+        return 0 if found else -1
 
     def decide_bridge(self, pyname, addr):
         self.symbol_addresses.add(addr)
@@ -408,7 +654,7 @@ class Analyzer():
             success = True
             babushka = rest.split('.')
             try:
-                module = importlib.import_module(m)
+                module = _import_module_from_real_parent(m, self.sysdir_path)
             except Exception as e:
                 success = False
                 log.debug(e)
@@ -455,13 +701,21 @@ class Analyzer():
 
 
     def process(self):
-        sys.path.insert(0, self.sysdir_path)
+        # From here on, an import must resolve inside the analysed tree.
+        saved_path = list(sys.path)
+        unloaded = isolate_import_path(self.sysdir_path, self.extra_paths)
+        configure_library_filters(self.sysdir_path)
+        log.info(f"TARGET_PREFIXES = {TARGET_PREFIXES}")
+        log.info(f'Import path narrowed to the analysed tree; '
+                 f'{len(unloaded)} toolchain module(s) unloaded')
         log.debug(f'ANALYZE_CANDIDATES, PROCESSING {self.package}')
-        for c in self.candidates['internal']:
-            self.internal_analyze_single(c)
-        for c in self.candidates['external']:
-            self.external_analyze_single(c)
-        sys.path.pop(0)
+        try:
+            for c in self.candidates['internal']:
+                self.internal_analyze_single(c)
+            for c in self.candidates['external']:
+                self.external_analyze_single(c)
+        finally:
+            sys.path[:] = saved_path
         log.info('Running GDB')
         gdb_output = run_gdb(self.symbol_addresses)
         for line in gdb_output.splitlines():
@@ -480,27 +734,47 @@ class Analyzer():
 
         bridges = []
 
+        addr2hop = {}
+        for h in self.hops:
+            addr2hop.setdefault(h.address, h)
+
+        maps = utils.ProcessMaps()
+        by_symbol = by_address = unresolved = 0
+
         for p in self.pyname_addr_pairs:
-            found = False
-            for h in self.hops:
-                if p["address"] == h.address:
-                    found = True
-                    if h.library not in EXCLUDE_LIBS and h.library not in self.ignored_libs:
-                        pkg_ver_uuid = os.path.basename(self.sysdir_path)
-                        root_norm = os.path.normpath(self.sysdir_path)
+            h = addr2hop.get(p["address"])
+            if h is not None:
+                if not _is_toolchain_library(h.library) \
+                        and h.library not in self.ignored_libs:
+                    jl_clean = self.tree_relative(h.library)
+                    if jl_clean is not None:
+                        bridges.append(objects.PyCBridge(p['pyname'], h.cfunc, jl_clean))
+                        self.jump_libs.add(jl_clean)
+                        by_symbol += 1
+                    else:
                         lib_norm = os.path.normpath(h.library)
-                        if os.path.commonpath([root_norm, lib_norm]) == root_norm:
-                            jl_clean = os.path.relpath(h.library, start=self.sysdir_path)
-                            bridges.append(objects.PyCBridge(p['pyname'], h.cfunc, jl_clean))
-                            self.jump_libs.add(jl_clean)
-                        else:
-                            log.debug(f"{lib_norm} is not child of root {root_norm}. Ignoring...")
-                            self.ignored_libs.add(lib_norm)
-                    h.pyname = p["pyname"]
-                    continue
-            if not found:
-                log.warning(f"No symbol found for pyname {p['pyname']}")
-                pass
+                        log.debug(f"{lib_norm} is not in the tree under {self.sysdir_path}. Ignoring...")
+                        self.ignored_libs.add(lib_norm)
+                h.pyname = p["pyname"]
+                continue
+
+            # gdb knew no symbol for this address: the target is a static
+            # function of a stripped extension module. Name it the way the
+            # binary call graph does, after its address.
+            target = self.address_target(p["address"], maps)
+            if target is None:
+                unresolved += 1
+                log.warning(f"No symbol and no address match for pyname "
+                            f"{p['pyname']}")
+                continue
+            jl_clean, cfunc = target
+            log.debug(f"ADDRESS MATCH: {p['pyname']} -> {cfunc} in {jl_clean}")
+            bridges.append(objects.PyCBridge(p['pyname'], cfunc, jl_clean))
+            self.jump_libs.add(jl_clean)
+            by_address += 1
+
+        log.info(f"Bridges by symbol: {by_symbol}, by address: {by_address}, "
+                 f"unresolved: {unresolved}")
 
         result = {'count_internal': None, 'count_external': None, 'jump_libs': list(self.jump_libs),
                   'ignored_libs': list(self.ignored_libs), 'internal': [], 'external': []}
@@ -535,7 +809,8 @@ def main():
     output_file = args.output
     if args.package is None:
         log.warning("No package name given. Candidate resolution might fail...")
-    analyzer = Analyzer(args.input, args.sysdir, output_file, args.package)
+    analyzer = Analyzer(args.input, args.sysdir, output_file, args.package,
+                        extra_paths=args.extra_path)
     analyzer.process()
 
 if __name__ == "__main__":
