@@ -104,6 +104,22 @@ def parse_args():
         default=None,
         help=("Optionally extend sys.path with this path. Example -s /tmp/mypackages"),
     )
+    p.add_argument(
+        "-u",
+        "--pkg-uuid",
+        default=None,
+        help=("The <name>___<version> label to prefix reported library paths "
+              "with. Defaults to the sysdir's basename, which is only right "
+              "when the sysdir is an install tree; pass it explicitly when "
+              "analysing a run's analysis tree."),
+    )
+    p.add_argument(
+        "--gc-peek",
+        action="store_true",
+        help=("Also enumerate every object the garbage collector tracks, "
+              "after each module's walk rows are posted (off by default: on "
+              "every package measured it found no row the walk did not)."),
+    )
     return p.parse_args()
 
 
@@ -162,6 +178,19 @@ def run_gdb(symbol_addresses):
             os.remove(ferr.name)
         except Exception as e:
             log.debug(f"Failed to remove temp files: {e}")
+
+        # gdb that cannot attach prints "ptrace: Operation not permitted."
+        # and exits; the walk went on, named every bridge FUN_<address>,
+        # and those names matched neither the static scan nor a binary
+        # call graph of an unstripped file. A missing sudo fails the same
+        # way.
+        if p.returncode != 0 or re.search(
+                r'ptrace: |Could not attach|sudo: ', stderr):
+            raise utils.PyXrayError(
+                f"gdb could not attach to the walk's process (exit "
+                f"{p.returncode}): {stderr.strip()[:200] or 'no output'}. "
+                f"The walk needs ptrace: in Docker add --cap-add=SYS_PTRACE; "
+                f"on a host set kernel.yama.ptrace_scope=0 or run as root.")
 
         log.info("GDB execution completed.")
         return stdout
@@ -374,20 +403,68 @@ def parse_gdb_line(line):
 
     return ret
 
+SLOT_PREFIX = 'slot:'
+# the name of a GC-found object nothing could name: `<gc:<type name>>`
+GC_PLACEHOLDER = '<gc:'
+
+
+def type_name(t):
+    try:
+        return f"{t.__module__}.{t.__qualname__}"
+    except Exception:
+        return repr(t)
+
+
+def chain_attrs(pyname, kind, module_name):
+    """The attribute names under which the walk reached a pointer as an
+    attribute of an object: what the resolver's `<M>**.z` may match.
+
+    A slot is named after its type and a module-level function after the
+    module (`M.f` is resolved by identity, not as a chain), so neither
+    counts; a pybind11 method reached through its instancemethod does."""
+    if not pyname or (kind or '').startswith(SLOT_PREFIX):
+        return set()
+    parts = pyname.split('.')
+    while parts and parts[-1] in ('__func__', '__wrapped__'):
+        parts.pop()
+    if len(parts) < 2:
+        return set()
+    if module_name and '.'.join(parts[:-1]) == module_name:
+        return set()
+    return {parts[-1]}
+
+
+def _is_type(obj):
+    """`obj` really is a type object. `isinstance` also believes an object
+    whose `__class__` attribute says so, and reading a PyTypeObject out of
+    such an object read garbage pointers until the process crashed (the GC
+    peek, Python 3.10, in a process that had imported numpy)."""
+    return issubclass(type(obj), type)
+
+
 def is_dunder(attr):
     return attr.startswith('__') and attr.endswith('__')
 
 class Analyzer():
-    def __init__(self, package_path, sysdir_path, module_path, output_file):
+    def __init__(self, package_path, sysdir_path, module_path, output_file,
+                 pkg_uuid=None, gc_peek=False):
         log.info(f"Initializing Analyzer for module: {module_path}")
         self.is_native_extension = False
         self.module_path = module_path
         self.package_path = package_path
         self.mod_import_name = None
         self.sysdir_path = sysdir_path
-        self.package_name = os.path.basename(self.sysdir_path).split('___')[0]
-        self.package_version = os.path.basename(self.sysdir_path).split('___')[1]
+        # The `<normalized name>___<version>` label every reported library path
+        # is prefixed with. It used to be read off the sysdir's own basename,
+        # which only works while the sysdir is an install tree; a run's
+        # analysis tree (the binaries Ghidra really reads) is not named that
+        # way, so the caller passes the label instead.
+        self.pkg_uuid = pkg_uuid or os.path.basename(self.sysdir_path)
+        parts = self.pkg_uuid.split('___')
+        self.package_name = parts[0]
+        self.package_version = parts[1] if len(parts) > 1 else ''
         self.relimp_name = os.path.basename(package_path)
+        self._lib_index = None
         self.visited = set()
         self.output_file = output_file
         self.symbol_addresses = set()
@@ -404,6 +481,39 @@ class Analyzer():
         self.callable_objects = 0
         self.foreign_callable_objects = 0
 
+        # Every path that reached an address, with what kind of pointer it
+        # was and the type that owns it. decide_bridge keeps one name per
+        # address; the resolver's `<M>**.z` rule needs all the attributes.
+        self.paths = {}
+        self._kind = None
+        self._owner = None
+
+        # Which enumeration is running ('walk', 'types', 'gc') and the
+        # addresses only the GC peek found. The GC peek is off unless asked
+        # for (`--gc-peek`); it then runs after the walk's rows are posted.
+        self.gc_peek = gc_peek
+        self._phase = 'walk'
+        self.gc_addrs = set()
+
+    def _pointer(self, kind, owner_of=None, obj=None):
+        """Say what the next decide_bridge calls record."""
+        self._kind = kind
+        try:
+            self._owner = owner_of(obj) if owner_of else None
+        except Exception:
+            self._owner = None
+
+    def row_facts(self, addr):
+        """`attrs`, `owners` and `kinds` of one address, for its bridge."""
+        attrs, owners, kinds = set(), set(), set()
+        for pyname, kind, owner in self.paths.get(addr, ()):
+            kinds.add(kind or '?')
+            if owner:
+                owners.add(owner)
+            attrs.update(chain_attrs(pyname, kind, self.mod_import_name))
+        return {'attrs': sorted(attrs), 'owners': sorted(owners),
+                'kinds': sorted(kinds)}
+
     def check_bingo(self, obj, pyname):
         self.foreign_callable_objects += 1
         ret = 0
@@ -417,9 +527,8 @@ class Analyzer():
             ret = self.extract_cfunc_pycfunction(obj, pyname)
             x = getattr(obj, '__self__', None) # PyCapsule Object (if bingo)
             if x is not None:
-                y = type(x) # PyCapsule Type (if bingo)
-                z = getattr(y, '__name__', None)
-                if z == 'PyCapsule':
+                from pyxray.analyze_candidates import _is_pybind11_function
+                if _is_pybind11_function(obj, x):
                     log.debug(f"Found PyCapsule inside BuiltinFunction: {pyname}")
                     ret = self.extract_cfunc_pybind11(x, pyname)
         elif obj_type == types.MethodDescriptorType:
@@ -446,14 +555,14 @@ class Analyzer():
                 ret = self.extract_cfunc_getsetdescriptor(obj, pyname)
         else:
             try:
-                if isinstance(obj, type):
+                if _is_type(obj):
                     # log.debug(f"Inspecting TYPE object: {pyname}")
                     ret = self.extract_cfunc_auxfuncs(obj, pyname)
                     # Also extract methods defined in tp_methods
                     ret += self.extract_cfunc_tp_methods(obj, pyname)
                 else:
                     x = getattr(obj, '__self__', None)
-                    if isinstance(x, type):
+                    if _is_type(x):
                         # log.debug(f"Inspecting TYPE object via __self__: {pyname}")
                         ret = self.extract_cfunc_auxfuncs(x, pyname)
                         ret += self.extract_cfunc_tp_methods(x, pyname)
@@ -587,15 +696,22 @@ class Analyzer():
     def decide_bridge(self, pyname, addr):
         if addr is None:
             return -1
+        if addr:
+            self.paths.setdefault(addr, set()).add(
+                (pyname, self._kind, self._owner))
 
         if addr not in self.symbol_addresses:
             log.debug(f"NEW BRIDGE CANDIDATE: {pyname} at {hex(addr)}")
             self.symbol_addresses.add(addr)
             self.addr2pyname[addr] = pyname
+            if self._phase == 'gc':
+                self.gc_addrs.add(addr)
             return 0
         else:
-            # Update name if previously just a GC peek
-            if not pyname.startswith("PEEK_GC") and self.addr2pyname[addr].startswith("PEEK_GC"):
+            # A GC object nothing could name, then a named one with the
+            # same pointer: keep the name
+            if not pyname.startswith(GC_PLACEHOLDER) \
+                    and self.addr2pyname[addr].startswith(GC_PLACEHOLDER):
                 log.debug(f"UPDATING BRIDGE NAME: {hex(addr)} from {self.addr2pyname[addr]} to {pyname}")
                 self.addr2pyname[addr] = pyname
             else:
@@ -603,27 +719,33 @@ class Analyzer():
             return -1
 
     def extract_cfunc_pycfunction(self, obj, pyname):
+        self._pointer('function')
         func = PyCFunctionObject.from_address(id(obj))
         addr = func.m_ml[0].ml_meth
         log.debug(f"Extracting PyCFunction: {pyname} -> {hex(addr) if addr else 'None'}")
         return self.decide_bridge(pyname, addr)
 
     def extract_cfunc_pymethoddescr(self, obj, pyname):
+        self._pointer('method', lambda o: type_name(o.__objclass__), obj)
         func = PyMethodDescrObject.from_address(id(obj))
         addr = func.d_method[0].ml_meth
         return self.decide_bridge(pyname, addr)
 
     def extract_cfunc_pymethodwrapper(self, obj, pyname):
+        self._pointer('method-wrapper', lambda o: type_name(type(o.__self__)),
+                      obj)
         wrap = PyMethodWrapperObject.from_address(id(obj))
         addr = wrap.descr[0].d_wrapped
         return self.decide_bridge(pyname, addr)
 
     def extract_cfunc_pywrapperdescr(self, obj, pyname):
+        self._pointer('wrapper', lambda o: type_name(o.__objclass__), obj)
         descr = PyWrapperDescrObject.from_address(id(obj))
         addr = descr.d_wrapped
         return self.decide_bridge(pyname, addr)
 
     def extract_cfunc_numpy_ufunc(self, obj, pyname):
+        self._pointer('ufunc')
         ufunc = PyUFuncObject.from_address(id(obj))
         func_array_ptr = ufunc.functions
         num_funcs = ufunc.ntypes
@@ -642,6 +764,7 @@ class Analyzer():
         return ret
 
     def extract_cfunc_pybind11(self, obj, pyname):
+        self._pointer('pybind11')
         capsule = ctypes.cast(id(obj), ctypes.POINTER(PyCapsule))
         func_record = ctypes.cast(capsule[0].pointer, ctypes.POINTER(FunctionRecord))
 
@@ -661,6 +784,7 @@ class Analyzer():
             return 0
 
     def extract_cfunc_getsetdescriptor(self, obj, pyname):
+        self._pointer('getset', lambda o: type_name(o.__objclass__), obj)
         function_pointers = []
         descr = PyGetSetDescrObject.from_address(id(obj))
         gsd = descr.d_getset[0]
@@ -684,7 +808,7 @@ class Analyzer():
         """
         Iterates over the tp_methods slot of a PyTypeObject.
         """
-        if not isinstance(obj, type):
+        if not _is_type(obj):
             return 0
 
         # Create a ctypes structure for the Type
@@ -695,6 +819,7 @@ class Analyzer():
             # log.debug(f"No tp_methods for {pyname}")
             return 0
 
+        self._pointer('tp_method', type_name, obj)
         # Cast the void* to a pointer to PyMethodDef
         # We assume it points to an array, so we can index into it.
         methods_ptr = ctypes.cast(type_struct.tp_methods, ctypes.POINTER(PyMethodDef))
@@ -733,7 +858,7 @@ class Analyzer():
         return count
 
     def extract_cfunc_auxfuncs(self, obj, pyname):
-        if not isinstance(obj, type):
+        if not _is_type(obj):
             return
 
         self.objects_examined += 22
@@ -745,7 +870,7 @@ class Analyzer():
         # Helper to safely append and log
         def check_and_append(func_ptr, name_suffix):
             if func_ptr is not None:
-                function_pointers.append(func_ptr)
+                function_pointers.append((func_ptr, name_suffix))
                 # log.debug(f"  Found auxfunc {name_suffix} for {pyname}")
 
         try:
@@ -788,25 +913,329 @@ class Analyzer():
             log.debug(f"Found {len(function_pointers)} auxfuncs for type {pyname}")
 
         found_one = False
-        for f in function_pointers:
+        for f, slot in function_pointers:
+            self._pointer(SLOT_PREFIX + slot, type_name, obj)
             ret = self.decide_bridge(pyname, f)
             if ret == 0:
                 found_one = True
         return 0
 
+    def lib_index(self):
+        """realpath -> path relative to the analysed tree, for every .so in it.
+
+        /proc/self/maps names the file the kernel mapped, which is the
+        symlink's target when the analysed tree is a symlink farm (a run's
+        analysis tree is exactly that). The tree-relative path is what a
+        bridge must carry, so the two have to be joined by realpath.
+        """
+        if self._lib_index is None:
+            index = {}
+            for dirpath, _dirs, files in os.walk(self.sysdir_path,
+                                                 followlinks=True):
+                for fn in files:
+                    if not (fn.endswith('.so') or '.so.' in fn):
+                        continue
+                    full = os.path.join(dirpath, fn)
+                    index.setdefault(
+                        os.path.realpath(full),
+                        os.path.relpath(full, self.sysdir_path))
+            self._lib_index = index
+            log.debug(f"Indexed {len(index)} shared libraries under "
+                      f"{self.sysdir_path}")
+        return self._lib_index
+
+    def address_target(self, addr, maps):
+        """(library, call-graph node name) for an address with no symbol."""
+        resolved = maps.resolve(addr)
+        if resolved is None:
+            return None
+        mapped_path, vaddr = resolved
+        rel = self.lib_index().get(os.path.realpath(mapped_path))
+        if rel is None:
+            return None
+        delta = utils.ghidra_address_delta(
+            os.path.join(self.sysdir_path, rel))
+        if delta is None:
+            return None
+        return (os.path.join(self.pkg_uuid, rel),
+                utils.bincg_fun_node_name(vaddr, rel, delta))
+
+    def _row(self, pair, cfunc, library):
+        row = dict(objects.PyCBridge(pair['pyname'], cfunc, library).to_dict(),
+                   **self.row_facts(pair['address']))
+        if pair['address'] in self.gc_addrs:
+            row['gc'] = True
+        return row
+
+    def _canon_module(self, module, of_type=False):
+        """The module a C object says it belongs to, as the walk names it.
+
+        A static type's `__module__` is whatever precedes the last dot of
+        its tp_name: `_portaudio` for `pyaudio._portaudio`, or `builtins`
+        when tp_name has no dot at all (`of_type`). A row only survives the
+        foreign filter when its pointer is in the analysed file, so both
+        mean the module being analysed. A function's `__module__` is the
+        name its module was created under."""
+        own = self.mod_import_name
+        if not module or not own:
+            return module or own
+        if module == own or own.endswith('.' + module):
+            return own
+        if module == 'builtins' and of_type:
+            return own
+        first, _, rest = module.partition('.')
+        if rest and own.endswith('.' + first):
+            # cffi's `_sodium.lib` is `nacl._sodium.lib`
+            return own + '.' + rest
+        if self._is_submodule(module):
+            # a PyO3 submodule is created as `asn1` and attached to the
+            # module as an attribute: `<own>.asn1`
+            return own + '.' + module
+        return module
+
+    def _is_submodule(self, module):
+        obj = sys.modules.get(self.mod_import_name)
+        for part in module.split('.'):
+            obj = getattr(obj, part, None)
+            if not isinstance(obj, types.ModuleType):
+                return False
+        return True
+
+    def _owner_name(self, cls, attr):
+        import builtins
+        qual = getattr(cls, '__qualname__', None) or getattr(
+            cls, '__name__', None)
+        if not isinstance(qual, str):
+            return None
+        mod = getattr(cls, '__module__', None)
+        if mod == 'builtins' and getattr(builtins, qual, None) is cls:
+            pass        # a real builtin type: int.__add__ is int.__add__
+        else:
+            mod = self._canon_module(mod, of_type=True)
+        return f"{mod}.{qual}.{attr}" if mod else f"{qual}.{attr}"
+
+    def gc_name(self, obj):
+        """The name the walk or PyCG would give `obj`, from the object
+        alone, or None.
+
+        - builtin function, Cython or pybind11 function, ufunc, type:
+          `__module__` + `__qualname__` (a pybind11 function's qualname is
+          the capsule's, so its `__name__`);
+        - method, wrapper, classmethod or getset descriptor:
+          `__objclass__` + `__name__`;
+        - bound builtin method or method-wrapper: `type(__self__)` +
+          `__name__`; bound to a module: the module's name + `__name__`.
+        """
+        name = getattr(obj, '__name__', None)
+        try:
+            if _is_type(obj):
+                import builtins
+                qual = getattr(obj, '__qualname__', None) or name
+                mod = getattr(obj, '__module__', None)
+                if not (mod == 'builtins'
+                        and getattr(builtins, qual, None) is obj):
+                    mod = self._canon_module(mod, of_type=True)
+                return f"{mod}.{qual}" if mod else qual
+            if isinstance(obj, (types.MethodDescriptorType,
+                                types.WrapperDescriptorType,
+                                types.GetSetDescriptorType,
+                                types.MemberDescriptorType,
+                                types.ClassMethodDescriptorType)):
+                return self._owner_name(obj.__objclass__, name)
+            if isinstance(obj, (types.BuiltinFunctionType,
+                                types.MethodWrapperType)):
+                owner = getattr(obj, '__self__', None)
+                if isinstance(obj, types.BuiltinFunctionType) and (
+                        owner is None or self._is_capsule(owner)):
+                    mod = self._canon_module(getattr(obj, '__module__', None))
+                    return f"{mod}.{name}" if mod else name
+                if isinstance(owner, types.ModuleType):
+                    # cffi's `lib` is a module too, named `_sodium.lib`
+                    return f"{self._canon_module(owner.__name__)}.{name}"
+                if _is_type(owner):     # a classmethod, bound
+                    return self._owner_name(owner, name)
+                return self._owner_name(type(owner), name)
+            if not isinstance(name, str):
+                return None
+            qual = getattr(obj, '__qualname__', None)
+            mod = getattr(obj, '__module__', None)
+            if not isinstance(mod, str):
+                return None
+            mod = self._canon_module(mod)
+            return f"{mod}.{qual if isinstance(qual, str) else name}"
+        except Exception:
+            return None
+
+    @staticmethod
+    def _is_capsule(obj):
+        return type(obj).__name__ == 'PyCapsule'
+
+    #: What the GC peek examines itself; any other object is examined
+    #: through its type (its C side is the type's slots and methods).
+    GC_CALLABLES = (types.BuiltinFunctionType, types.MethodDescriptorType,
+                    types.MethodWrapperType, types.WrapperDescriptorType,
+                    types.GetSetDescriptorType,
+                    types.ClassMethodDescriptorType, type)
+
+    @staticmethod
+    def _instrumentation(obj):
+        """The analyser's own objects: this module (run as `__main__`),
+        pyxray, and ctypes types, which the extractors create on the fly.
+        Python 3.10 crashed reading `tp_methods` of one of them
+        (`__main__.c_void_p_Array_3`, slots 0x45 and 0x12)."""
+        t = obj if _is_type(obj) else type(obj)
+        mod = t.__dict__.get('__module__', '') if hasattr(t, '__dict__') \
+            else ''
+        if not isinstance(mod, str):
+            # a C type's __module__ is a getset computed from tp_name
+            mod = getattr(t, '__module__', '')
+            mod = mod if isinstance(mod, str) else ''
+        if mod == '__main__' or mod == 'ctypes' or mod.startswith(
+                ('pyxray', 'ctypes.', '_ctypes')):
+            return True
+        return type(t).__module__ == '_ctypes'
+
+    def _claims_foreign_module(self, obj):
+        """True when `obj` says it belongs to a module that is loaded from
+        a file outside the analysed package, or to CPython itself. Its
+        pointers are another file's, which the foreign filter would drop
+        anyway, and reading them is not free: Python 3.10 crashed reading
+        the slots of numpy's dtype objects while analysing trace-cruncher.
+        A C type whose tp_name has no dot claims `builtins`; it is kept
+        unless `builtins` really holds it."""
+        import builtins
+        try:
+            mod = getattr(obj, '__module__', None)
+        except Exception:
+            return False
+        if not isinstance(mod, str) or mod == self.mod_import_name:
+            return False
+        if mod == 'builtins':
+            name = getattr(obj, '__name__', None)
+            if _is_type(obj):
+                return isinstance(name, str) and \
+                    getattr(builtins, name, None) is obj
+            return True
+        m = sys.modules.get(mod)
+        if m is None:
+            return False
+        f = getattr(m, '__file__', None)
+        if not isinstance(f, str):
+            return True         # a module compiled into the interpreter
+        return not self._owns_library(f)
+
+    @staticmethod
+    def _python_class(obj):
+        """A class defined in Python source: its slots are CPython's
+        slot wrappers or inherited from a C base, which the base itself
+        answers for (pyyaml's `yaml.cyaml.CBaseDumper` carries
+        `_yaml.CEmitter`'s tp_new)."""
+        t = obj if _is_type(obj) else type(obj)
+        if not (getattr(t, '__flags__', 0) & (1 << 9)):     # HEAPTYPE
+            return False
+        mod = sys.modules.get(t.__dict__.get('__module__') or '')
+        f = getattr(mod, '__file__', None)
+        return isinstance(f, str) and f.endswith('.py')
+
+    def _gc_examines(self, obj):
+        if issubclass(type(obj), self.GC_CALLABLES):
+            return obj
+        tname = type(obj).__name__
+        if 'cython_function' in tname or (
+                tname == 'ufunc' and hasattr(obj, 'nin')):
+            return obj
+        return type(obj)
+
     def peek_gc(self):
-        log.info("Starting GC Peek...")
-        i = 0
+        """An optional third enumeration (`--gc-peek`): every object the
+        garbage collector tracks.
+
+        It can reach what the walk and the type scan cannot: a function or
+        descriptor stored nowhere a `dir()` reaches, a Cython closure, a
+        method of a type the module creates but does not export. Each is
+        named by introspection (`gc_name`) the way the walk or PyCG would
+        name it, so its row lands on the same (library, cfunc, name); an
+        object without a usable name keeps the placeholder `<gc:kind>`.
+
+        Nothing is skipped for having been seen by the earlier passes: an
+        id recorded then may since belong to another object, and
+        `decide_bridge` already keeps the earlier name of every address.
+        Within this pass the objects are alive (the list holds them), so
+        their ids are."""
+        self._phase = 'gc'
         objects = gc.get_objects()
-        log.info(f"GC Objects Count: {len(objects)}")
+        log.info(f"GC peek: {len(objects)} tracked objects")
+        examined = unnamed = foreign = 0
+        done = set()
         for obj in objects:
+            try:
+                obj = self._gc_examines(obj)
+                if id(obj) in done:
+                    continue
+                done.add(id(obj))
+                if self._instrumentation(obj) \
+                        or self._claims_foreign_module(obj) \
+                        or self._python_class(obj):
+                    foreign += 1
+                    continue
+            except Exception:
+                continue
             self.objects_examined += 1
             if callable(obj):
                 self.callable_objects += 1
-            i += 1
-            pyname = f'PEEK_GC_{i}'
-            self.check_bingo(obj, pyname)
-        log.info("GC Peek completed.")
+            pyname = self.gc_name(obj)
+            if not pyname:
+                pyname = f"{GC_PLACEHOLDER}{type(obj).__name__}>"
+                unnamed += 1
+            examined += 1
+            try:
+                self.check_bingo(obj, pyname)
+            except Exception as e:
+                log.debug(f"GC peek: {pyname}: {e}")
+            if _is_type(obj):
+                for member, pyname_m in self._type_members(obj, pyname):
+                    try:
+                        self.check_bingo(member, pyname_m)
+                    except Exception:
+                        pass
+        del objects
+        log.info(f"GC peek: examined {examined} objects ({unnamed} without "
+                 f"a name), skipped {foreign} "
+                 f"of another module, of Python source or of the analyser; "
+                 f"{len(self.gc_addrs)} new addresses")
+
+    def _owns_library(self, library):
+        """True when `library` is a file of the package being analysed: under
+        the package directory given with -p, or the naked module itself."""
+        real = os.path.realpath(library)
+        roots = [os.path.realpath(self.module_path)]
+        if self.package_path:
+            roots.append(os.path.realpath(self.package_path))
+        for root in roots:
+            if real == root or real.startswith(root.rstrip(os.sep) + os.sep):
+                return True
+        return False
+
+    @staticmethod
+    def _type_members(cls, pyname):
+        """The descriptors a C type defines itself: getset descriptors,
+        method and wrapper descriptors. Inherited ones belong to the base
+        and are reached there; Python-level attributes have no C side."""
+        out = []
+        try:
+            own = dict(vars(cls))
+        except TypeError:
+            return out
+        wanted = (types.GetSetDescriptorType, types.MethodDescriptorType,
+                  types.WrapperDescriptorType, types.BuiltinFunctionType,
+                  classmethod, staticmethod)
+        for name, member in own.items():
+            if isinstance(member, (classmethod, staticmethod)):
+                member = getattr(cls, name, member)
+            if isinstance(member, wanted) or type(member).__name__ in (
+                    'classmethod_descriptor', 'builtin_function_or_method'):
+                out.append((member, f"{pyname}.{name}"))
+        return out
 
     def scan_all_types(self):
         """
@@ -816,6 +1245,7 @@ class Analyzer():
         or tracked by GC.
         """
         log.debug("Scanning object.__subclasses__() for static C-types...")
+        self._phase = 'types'
 
         # We use a set to avoid infinite recursion on cyclic structures
         seen_types = set()
@@ -848,6 +1278,16 @@ class Analyzer():
                 # log.debug(f"Type Scan found candidate: {type_name} ({mod_name})")
                 self.check_bingo(cls, pyname)
                 count += 1
+                # The type's own slots are read above; its methods and
+                # getset descriptors are separate objects that nothing
+                # else reaches when the type is not a module attribute
+                # (pyaudio's PaDeviceInfo, Pillow's ImagingCore). Visit
+                # them under the type's name.
+                for member, pyname_m in self._type_members(cls, pyname):
+                    try:
+                        self.check_bingo(member, pyname_m)
+                    except Exception:
+                        pass
             except Exception as e:
                 pass
 
@@ -860,39 +1300,102 @@ class Analyzer():
 
         log.info(f"Type hierarchy scan completed. Checked relevant types: {count}")
 
+    def _load_module_as(self, import_name):
+        """Load the .so under `import_name`, planting stub parent packages.
+
+        Loading the .so directly via spec_from_file_location bypasses the
+        parent package's __init__.py. Many packages eagerly import pure-Python
+        deps from __init__.py (e.g. igraph imports texttable), and those deps
+        are absent from the deps-less install_solo/install_source dirs. We
+        only need the C extension's PyTypeObject / PyMethodDef layout, not the
+        package's Python wrappers, so this skip is safe.
+        """
+        import importlib
+        import importlib.util
+        planted = []
+        parts = import_name.split('.')
+        for i in range(1, len(parts)):
+            parent_name = '.'.join(parts[:i])
+            if parent_name in sys.modules:
+                continue
+            # The real parent first: a submodule's init may read it
+            # (`yaml._yaml` reads `yaml.error`, `numpy.random._common`
+            # reads `numpy.dtype`). Under an empty stub those inits
+            # failed; the bare-name retry then named every row of
+            # pyyaml `_yaml.X`, and lost seven numpy.random modules
+            # altogether. The stub remains the fallback for a parent
+            # whose __init__ cannot run here (a missing pure-Python dep).
+            try:
+                importlib.import_module(parent_name)
+                continue
+            except Exception as e:
+                log.debug(f"Importing parent {parent_name} failed ({e}); "
+                          f"planting a stub")
+            stub = types.ModuleType(parent_name)
+            stub.__path__ = [os.path.join(self.sysdir_path, *parts[:i])]
+            sys.modules[parent_name] = stub
+            planted.append(parent_name)
+        cached = sys.modules.get(import_name)
+        if cached is not None and os.path.realpath(
+                getattr(cached, '__file__', None) or '') == \
+                os.path.realpath(self.module_path):
+            # the parent's __init__ imported this very file
+            return cached
+        if cached is not None:
+            # another module of that name (a stdlib `_json` when the
+            # bare-name retry asks for `foo/_json.so`): not this file's
+            sys.modules.pop(import_name, None)
+        spec = importlib.util.spec_from_file_location(
+            import_name, self.module_path)
+        if spec is None or spec.loader is None:
+            raise ImportError(
+                f"Cannot create import spec for {self.module_path}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[import_name] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(import_name, None)
+            for name in planted:
+                sys.modules.pop(name, None)
+            raise
+        return module
+
     def inspect_module(self):
         log.info(f"Inspecting Module: {self.module_path}")
-        self.mod_import_name = utils.get_mod_import_name(self.module_path, self.package_path)
-        log.debug(f"Resolved import name: {self.mod_import_name}")
+        derived = utils.get_mod_import_name(self.module_path, self.package_path)
+        log.debug(f"Resolved import name: {derived}")
+
+        # A module named after its path is not always a name the module
+        # accepts. opencv-python's cv2/cv2.abi3.so comes out as `cv2.cv2`,
+        # and its generated bindings refuse to initialise under it —
+        # "Submodule name should always start with a parent module name.
+        # Parent name: cv2.cv2. Submodule name: cv2" — so the whole module
+        # walk was skipped and the package contributed no bridges at all.
+        # The module's own top-level name is the second thing to try.
+        candidates = [derived]
+        bare = derived.split('.')[-1]
+        if bare != derived:
+            candidates.append(bare)
+
+        module = None
+        for name in candidates:
+            try:
+                module = self._load_module_as(name)
+                self.mod_import_name = name
+                break
+            except Exception as e:
+                log.warning(f"Importing {self.module_path} as '{name}' "
+                            f"failed: {e}")
+        if module is None:
+            log.error(f"Could not import {self.module_path} under any of "
+                      f"{candidates}; no bridges from this module.")
+            return
 
         try:
-            # Load the .so directly via spec_from_file_location, bypassing the
-            # parent package __init__.py. Many packages eagerly import pure-Python
-            # deps from __init__.py (e.g. igraph imports texttable), and those
-            # deps are absent from the deps-less install_solo/install_source dirs.
-            # We only need the C extension's PyTypeObject / PyMethodDef layout,
-            # not the package's Python wrappers, so this skip is safe.
-            import importlib.util
-            parts = self.mod_import_name.split('.')
-            for i in range(1, len(parts)):
-                parent_name = '.'.join(parts[:i])
-                if parent_name not in sys.modules:
-                    stub = types.ModuleType(parent_name)
-                    stub.__path__ = [os.path.join(self.sysdir_path, *parts[:i])]
-                    sys.modules[parent_name] = stub
-            spec = importlib.util.spec_from_file_location(self.mod_import_name, self.module_path)
-            if spec is None or spec.loader is None:
-                raise ImportError(f"Cannot create import spec for {self.module_path}")
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[self.mod_import_name] = module
-            spec.loader.exec_module(module)
-
             self.is_native_extension = True
             self.mod_basename = self.mod_import_name.split(".")[-1]
             self.recursive_inspect(module, self.mod_import_name, self.module_path, 0)
-
-            # XXX: Uncomment to enable GC introspection
-            # self.peek_gc()
 
             self.modules.append({'path': self.module_path, 'import_name': self.mod_import_name})
             sorted_types = {k: v for k, v in sorted(self.types_encountered.items(), key=lambda item: item[1], reverse=True)}
@@ -903,68 +1406,138 @@ class Analyzer():
 
 
     def analyze(self):
+        """The walk and the type scan, each pointer deduplicated by address
+        (`decide_bridge`): the rows a caller posts before anything else
+        runs in this process."""
         sys.path.insert(0, self.sysdir_path)
-
         self.inspect_module()
-
-        # --- NEW CALL ADDED HERE ---
         self.scan_all_types()
-        # ---------------------------
+        return self._result(set(self.symbol_addresses), with_init=True)
 
-        log.info(f"Total Unique Addresses identified for GDB resolution: {len(self.symbol_addresses)}")
+    def analyze_gc(self):
+        """The GC peek, after `analyze()`: the rows of the addresses only
+        it found. Run it only after the walk's rows are posted, so that a
+        crash here (it reads pointers out of every object the interpreter
+        tracks) cannot lose them."""
+        counters = ('objects_examined', 'callable_objects',
+                    'foreign_callable_objects')
+        before = {k: getattr(self, k) for k in counters}
+        self.peek_gc()
+        res = self._result(set(self.gc_addrs), with_init=False)
+        for k in counters:      # the walk's result already counted those
+            res[k] -= before[k]
+        return res
 
-        gdb_output = run_gdb(self.symbol_addresses)
+    def _result(self, addresses, with_init):
+        log.info(f"Total Unique Addresses identified for GDB resolution: {len(addresses)}")
+
+        hops = []
+        gdb_output = run_gdb(addresses)
         for line in gdb_output.splitlines():
             hop = parse_gdb_line(line)
             if hop is not None:
-                self.hops.append(hop)
+                hops.append(hop)
+        self.hops.extend(hops)
 
-        if (len(self.symbol_addresses) != len(self.hops)):
+        if (len(addresses) != len(hops)):
             log.warning(("Mismatch: len(symbol_addresses) = %s != %s = len(hops)"
-                    % (len(self.symbol_addresses), len(self.hops))))
+                    % (len(addresses), len(hops))))
         else:
             log.info("Successfully resolved all symbols via GDB.")
 
-        for addr, pyname in self.addr2pyname.items():
-            self.pyname_addr_pairs.append({"pyname": pyname, "address": addr})
+        pairs = [{"pyname": self.addr2pyname[addr], "address": addr}
+                 for addr in self.addr2pyname if addr in addresses]
+        self.pyname_addr_pairs.extend(pairs)
+        jump_libs = set()
 
         bridges = []
         all_libs = set()
+        addr2hop = {}
+        for h in hops:
+            all_libs.add(h.library)
+            addr2hop.setdefault(h.address, h)
+
+        maps = utils.ProcessMaps()
+        by_symbol = by_address = unresolved = foreign = 0
 
         log.info("Matching Python names to Library symbols...")
-        for p in self.pyname_addr_pairs:
-            found = False
-            ignored = False
-            for h in self.hops:
-                all_libs.add(h.library)
-                if p["address"] == h.address:
-                    found = True
-                    lib_path = os.path.abspath(h.library)
-                    if os.path.commonpath([lib_path, self.sysdir_path]) == self.sysdir_path:
-                        pkg_ver_uuid = os.path.basename(self.sysdir_path)
-                        jl_clean = os.path.join(pkg_ver_uuid, os.path.relpath(h.library, start=self.sysdir_path))
+        for p in pairs:
+            h = addr2hop.get(p["address"])
+            if h is not None:
+                lib_path = os.path.abspath(h.library)
+                if os.path.commonpath([lib_path, self.sysdir_path]) == self.sysdir_path:
+                    jl_clean = os.path.join(self.pkg_uuid, os.path.relpath(h.library, start=self.sysdir_path))
+                    if not self._owns_library(h.library):
+                        # object.__subclasses__() reaches every type in the
+                        # interpreter: a type of _cffi_backend seen while
+                        # analysing cryptography is not cryptography's bridge
+                        foreign += 1
+                        log.debug(f"FOREIGN: {p['pyname']} -> {h.cfunc} in {jl_clean}")
+                        continue
 
-                        log.debug(f"MATCH: {p['pyname']} -> {h.cfunc} in {jl_clean}")
-                        bridges.append(objects.PyCBridge(p['pyname'], h.cfunc, jl_clean).to_dict())
-                        self.jump_libs.add(jl_clean)
-                    else:
-                        # log.debug(f"IGNORED: {p['pyname']} in external lib {h.library}")
-                        ignored = True
-                    h.pyname = p["pyname"]
-                    continue
-            if not found and not ignored:
-                log.debug(f"No symbol found for pyname {p['pyname']}")
+                    log.debug(f"MATCH: {p['pyname']} -> {h.cfunc} in {jl_clean}")
+                    bridges.append(self._row(p, h.cfunc, jl_clean))
+                    jump_libs.add(jl_clean)
+                    by_symbol += 1
+                # else: a hop into a library outside the analysed tree
+                h.pyname = p["pyname"]
+                continue
 
-        if self.is_native_extension:
-            pkg_ver_uuid = os.path.basename(self.sysdir_path)
+            # gdb knew no symbol: a static function in a stripped module.
+            # Fall back to the address, which the binary call graph still
+            # names.
+            target = self.address_target(p["address"], maps)
+            if target is None:
+                unresolved += 1
+                log.debug(f"No symbol and no address match for pyname "
+                          f"{p['pyname']}")
+                continue
+            jl_clean, cfunc = target
+            if not self._owns_library(os.path.join(self.sysdir_path, jl_clean.split(os.sep, 1)[-1])):
+                foreign += 1
+                log.debug(f"FOREIGN: {p['pyname']} -> {cfunc} in {jl_clean}")
+                continue
+            log.debug(f"ADDRESS MATCH: {p['pyname']} -> {cfunc} in {jl_clean}")
+            bridges.append(self._row(p, cfunc, jl_clean))
+            jump_libs.add(jl_clean)
+            by_address += 1
+
+        log.info(f"Bridges by symbol: {by_symbol}, by address: {by_address}, "
+                 f"unresolved: {unresolved}, foreign (another package's file): {foreign}")
+        gc_rows = [b for b in bridges if b.get('gc')]
+        gc_unnamed = sum(1 for b in gc_rows
+                         if b['pyname'].startswith(GC_PLACEHOLDER))
+        if not with_init:
+            log.info(f"GC peek of {self.mod_import_name}: {len(gc_rows)} "
+                     f"rows found only by the GC peek, {gc_unnamed} of them "
+                     f"unnamed")
+
+        if with_init and self.is_native_extension:
+            pkg_ver_uuid = self.pkg_uuid
             jl_clean = os.path.join(pkg_ver_uuid, os.path.relpath(self.module_path, start=self.sysdir_path))
             log.info(f"Adding Init Bridge: PyInit_{self.mod_basename}")
             bridges.append(objects.PyCBridge("___IMPORT___", "PyInit_" + self.mod_basename, jl_clean).to_dict())
 
         log.debug(f"ALL LIBS WITH HOPS = {all_libs}")
 
+        # An address-named target (FUN_<addr>) is only meaningful for the
+        # exact file whose addresses were read, so record what that file was.
+        # A consumer holding a different build of the same library must not
+        # believe a FUN_ name that came from another one.
+        lib_shas = {}
+        self.jump_libs |= jump_libs
+        for jl in jump_libs:
+            rel = jl[len(self.pkg_uuid) + 1:] if jl.startswith(self.pkg_uuid + os.sep) else jl
+            full = os.path.join(self.sysdir_path, rel)
+            try:
+                lib_shas[jl] = utils.sha256_file(full)
+            except OSError:
+                pass
+
         result = {'count': len(bridges), 'modules': self.modules,
-                  'jump_libs': list(self.jump_libs), 'bridges': bridges,
+                  'gc_rows': len(gc_rows), 'gc_unnamed': gc_unnamed,
+                  'jump_libs': sorted(jump_libs), 'lib_shas': lib_shas,
+                  'bridges': bridges,
                   'objects_examined': self.objects_examined,
                   'callable_objects': self.callable_objects,
                   'foreign_callable_objects': self.foreign_callable_objects}
@@ -972,7 +1545,10 @@ class Analyzer():
 
 def locate_somodules(package_path):
     so_files = []
-    for root, _, files in os.walk(package_path):
+    # followlinks: a run's analysis tree is a symlink farm — only the
+    # directories along a substituted binary's path are real, so a plain walk
+    # never sees the extension modules under the symlinked ones.
+    for root, _, files in os.walk(package_path, followlinks=True):
         for file in files:
             if file.endswith(".so"):
                 so_files.append(os.path.join(root, file))
@@ -991,6 +1567,7 @@ def update_big(big, res):
         if jl not in bjl:
             bjl.append(jl)
     big['jump_libs'] = bjl
+    big.setdefault('lib_shas', {}).update(res.get('lib_shas', {}))
     rb = res['bridges']
     bb = big['bridges']
     for new in rb:
@@ -998,23 +1575,49 @@ def update_big(big, res):
         for old in bb:
             if (new['cfunc'] == old['cfunc'] and new['library'] == old['library']):
                 found = True
+                if old.get('gc') and not new.get('gc'):
+                    # another module's walk reached what this one's GC
+                    # peek found: the walk's name is the row's
+                    old['pyname'] = new['pyname']
+                    del old['gc']
+                # one row, reached from several modules: keep every fact
+                for k in ('attrs', 'owners', 'kinds'):
+                    if k in new or k in old:
+                        old[k] = sorted(set(old.get(k, [])) | set(new.get(k, [])))
         if not found:
             bb.append(new)
     big['bridges'] = bb
     big['objects_examined'] += res['objects_examined']
     big['callable_objects'] += res['callable_objects']
     big['foreign_callable_objects'] += res['foreign_callable_objects']
+    big['gc_rows'] = sum(1 for b in bb if b.get('gc'))
+    big['gc_unnamed'] = sum(1 for b in bb if b.get('gc') and
+                            b['pyname'].startswith(GC_PLACEHOLDER))
 
     return big
 
 
-def analyze_single(pkg, sysdir, so_file, output, queue):
+def analyze_single(pkg, sysdir, so_file, output, queue, pkg_uuid=None,
+                   gc_peek=False):
+    """Post the walk's result, then (with `gc_peek`) the GC peek's: a crash
+    in the second loses only the second."""
     try:
-        analyzer = Analyzer(pkg, sysdir, so_file, output)
+        analyzer = Analyzer(pkg, sysdir, so_file, output, pkg_uuid=pkg_uuid,
+                            gc_peek=gc_peek)
         res = analyzer.analyze()
         queue.put(res)
     except Exception as e:
         log.critical(f"Process failed for {so_file}: {e}", exc_info=True)
+        return
+    if not gc_peek:
+        return
+    gc_res = None
+    try:
+        if analyzer.is_native_extension:
+            gc_res = analyzer.analyze_gc()
+    except Exception as e:
+        log.critical(f"GC peek failed for {so_file}: {e}", exc_info=True)
+    queue.put({'gc_pass': gc_res})
 
 
 def main():
@@ -1043,7 +1646,8 @@ def main():
 
     big = {'objects_examined': 0, 'callable_objects': 0, 'foreign_callable_objects': 0,
            'duration_sec': 0,
-           'count': 0, 'modules': [], 'jump_libs': [], 'bridges': []}
+           'count': 0, 'modules': [], 'jump_libs': [], 'lib_shas': {},
+           'bridges': []}
     mpq = multiprocessing.Queue()
 
     processes = []
@@ -1051,23 +1655,33 @@ def main():
     for pkg, so_files in packages_so_map.items():
         for so_file in so_files:
             log.info(f"Launching process for {so_file}")
-            p = multiprocessing.Process(target=analyze_single, args=(pkg, args.sysdir, so_file, args.output, mpq))
+            p = multiprocessing.Process(target=analyze_single, args=(pkg, args.sysdir, so_file, args.output, mpq,
+                                        args.pkg_uuid, args.gc_peek))
             p.start()
             processes.append(p)
 
-            while True:
+            # the walk's result, then with --gc-peek the GC peek's
+            expected = ['walk'] + (['GC peek'] if args.gc_peek else [])
+            while expected:
                 try:
                     res = mpq.get(timeout=30)
-                    big = update_big(big, res)
-                    p.join()
-                    log.info(f"Process for {so_file} finished.")
-                    break
-                except queue.Empty as e:
+                except queue.Empty:
                     if not p.is_alive():
-                        log.error(f"Process for {so_file} died unexpectedly.")
+                        log.error(f"Process for {so_file} died unexpectedly "
+                                  f"before posting its {expected[0]} rows"
+                                  + ("; the walk's rows are kept"
+                                     if expected[0] == 'GC peek' else ''))
                         break
                     log.debug("Waiting for worker process...")
                     continue
+                expected.pop(0)
+                if 'gc_pass' in res:
+                    res = res['gc_pass']
+                    if res is None:
+                        continue
+                big = update_big(big, res)
+            p.join()
+            log.info(f"Process for {so_file} finished.")
 
     end_time = time.time()
 
@@ -1076,7 +1690,9 @@ def main():
     big['duration_sec'] = duration_sec
 
     log.info(f"Duration (seconds): {big['duration_sec']}")
-    log.info(f"Total Bridges Found: {len(big['bridges'])}")
+    log.info(f"Total Bridges Found: {len(big['bridges'])} "
+             f"({big.get('gc_rows', 0)} only by the GC peek, "
+             f"{big.get('gc_unnamed', 0)} of them unnamed)")
     log.info(f"Objects Examined: {big['objects_examined']}")
     log.info(f"Callable Objects Examined: {big['callable_objects']}")
     log.info(f"Foreign-callable Objects Examined: {big['foreign_callable_objects']}")
