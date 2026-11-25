@@ -14,6 +14,7 @@ Run with:
 
 import json
 import logging
+import glob
 import os
 import shutil
 import subprocess
@@ -55,6 +56,17 @@ def _docker_available():
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return False
 
+
+
+def _run_artifact(name, version, *parts):
+    """The one file at data/runs/<snip>/<label>/<parts...>, whatever the
+    run's label. Fails the test when there is none or several."""
+    found = glob.glob(os.path.join(
+        REPO_ROOT, 'data', 'runs', name[0], name, version, '*', *parts))
+    assert len(found) == 1, \
+        f"expected one {'/'.join(parts)} under the runs of {name}:{version}, " \
+        f"found {found}"
+    return found[0]
 
 def _run_cmd(cmd, timeout=600):
     """Run a pyxray command, dispatching to Docker or local execution.
@@ -129,39 +141,39 @@ class TestBridgesSingle:
             timeout=300)
         assert ret == 0, f"pyxray bridges failed:\n{out + err}"
 
-    def test_starbridges_exist(self):
-        """starbridges.json is created and non-empty."""
+    def test_bridges_file_exists(self):
+        """bridges.json is created and non-empty."""
         ret, out, err = _run_cmd(
             f'pyxray --log debug bridges {self.PACKAGE}',
             timeout=300)
         assert ret == 0, f"pyxray bridges failed:\n{out + err}"
 
-        sb_path = os.path.join(
-            REPO_ROOT, 'data', 'star_bridges',
+        bridges_file = os.path.join(
+            REPO_ROOT, 'data', 'bridges',
             self.PKG_NAME[0], self.PKG_NAME, self.PKG_VERSION,
-            'starbridges.json')
-        assert os.path.exists(sb_path), \
-            f"starbridges.json not found at {sb_path}"
+            'bridges.json')
+        assert os.path.exists(bridges_file), \
+            f"bridges.json not found at {bridges_file}"
 
-        with open(sb_path) as f:
+        with open(bridges_file) as f:
             data = json.load(f)
-        assert 'bridges' in data, "starbridges.json missing 'bridges' key"
-        assert 'count' in data, "starbridges.json missing 'count' key"
+        assert 'bridges' in data, "bridges.json missing 'bridges' key"
+        assert 'count' in data, "bridges.json missing 'count' key"
         assert data['count'] > 0, \
             f"Expected bridges for {self.PACKAGE}, got count={data['count']}"
 
-    def test_starbridges_distinct_from_gdb_bridges(self):
-        """star_bridges output is in data/star_bridges/, not data/bridges/."""
+    def test_bridges_live_in_data_bridges(self):
+        """the walk's output is the package's bridges, in data/bridges/."""
         _run_cmd(
             f'pyxray --log debug bridges {self.PACKAGE}',
             timeout=300)
 
-        sb_path = os.path.join(
-            REPO_ROOT, 'data', 'star_bridges',
+        bridges_file = os.path.join(
+            REPO_ROOT, 'data', 'bridges',
             self.PKG_NAME[0], self.PKG_NAME, self.PKG_VERSION,
-            'starbridges.json')
-        assert os.path.exists(sb_path), \
-            f"starbridges.json should be in data/star_bridges/, not found"
+            'bridges.json')
+        assert os.path.exists(bridges_file), \
+            f"bridges.json should be in data/bridges/, not found"
 
 
 @pytest.mark.integration
@@ -179,8 +191,8 @@ class TestBridgesMultiple:
             timeout=600)
         assert ret == 0, f"pyxray bridges failed:\n{out + err}"
 
-    def test_both_have_starbridges(self):
-        """Both packages produce starbridges.json."""
+    def test_both_have_bridges(self):
+        """Both packages produce bridges.json."""
         pkg_str = ' '.join(self.PACKAGES)
         ret, out, err = _run_cmd(
             f'pyxray --log debug bridges {pkg_str}',
@@ -189,17 +201,17 @@ class TestBridgesMultiple:
 
         for pkg_spec in self.PACKAGES:
             name, version = pkg_spec.split(':')
-            sb_path = os.path.join(
-                REPO_ROOT, 'data', 'star_bridges',
+            bridges_file = os.path.join(
+                REPO_ROOT, 'data', 'bridges',
                 name[0], name, version,
-                'starbridges.json')
-            assert os.path.exists(sb_path), \
-                f"starbridges.json not found for {pkg_spec} at {sb_path}"
+                'bridges.json')
+            assert os.path.exists(bridges_file), \
+                f"bridges.json not found for {pkg_spec} at {bridges_file}"
 
-            with open(sb_path) as f:
+            with open(bridges_file) as f:
                 data = json.load(f)
             assert isinstance(data.get('count'), int), \
-                f"Invalid starbridges for {pkg_spec}"
+                f"Invalid bridges for {pkg_spec}"
 
 
 @pytest.mark.integration
@@ -214,11 +226,11 @@ class TestZeroBridges:
             f'pyxray --log debug bridges {self.PACKAGE}', timeout=300)
         assert ret == 0, f"pyxray bridges failed:\n{out + err}"
 
-        sb_path = os.path.join(
-            REPO_ROOT, 'data', 'star_bridges',
-            's', 'six', '1.17.0', 'starbridges.json')
-        assert os.path.exists(sb_path)
-        with open(sb_path) as f:
+        bridges_file = os.path.join(
+            REPO_ROOT, 'data', 'bridges',
+            's', 'six', '1.17.0', 'bridges.json')
+        assert os.path.exists(bridges_file)
+        with open(bridges_file) as f:
             data = json.load(f)
         assert data['count'] == 0, \
             f"expected 0 bridges for pure-Python six, got {data['count']}"
@@ -272,11 +284,7 @@ class TestBloatThumbor:
             f'pyxray --log debug bloat {self.PACKAGE}', timeout=600)
         assert ret == 0, f"pyxray bloat failed:\n{out + err}"
 
-        bloat_path = os.path.join(
-            REPO_ROOT, 'data', 'bloat', 't', 'thumbor', '7.7.4',
-            'bloat.json')
-        assert os.path.exists(bloat_path), \
-            f"bloat.json not found at {bloat_path}"
+        bloat_path = _run_artifact('thumbor', '7.7.4', 'bloat', 'bloat.json')
 
         with open(bloat_path) as f:
             data = json.load(f)
@@ -309,51 +317,43 @@ class TestXLCG:
         assert ret == 0, f"pyxray xlcg failed:\n{out + err}"
 
     def test_unified_cg_exists(self):
-        """unified.json is created."""
+        """The run's xlcg.json is created."""
         ret, out, err = _run_cmd(
             f'pyxray --log debug xlcg {self.PACKAGE}',
             timeout=1200)
         assert ret == 0, f"pyxray xlcg failed:\n{out + err}"
 
-        unified_path = os.path.join(
-            REPO_ROOT, 'data', 'unified_cg', 'pypi',
-            self.PKG_NAME[0], self.PKG_NAME, self.PKG_VERSION,
-            'unified.json')
-        assert os.path.exists(unified_path), \
-            f"unified.json not found at {unified_path}"
+        unified_path = _run_artifact(
+            self.PKG_NAME, self.PKG_VERSION, 'xlcg', 'xlcg.json')
 
         with open(unified_path) as f:
             data = json.load(f)
         assert 'nodes' in data or 'edges' in data, \
-            "unified.json missing expected structure"
+            "xlcg.json missing expected structure"
 
     def test_reached_cg_exists(self):
-        """reached.json is created."""
+        """The run's reached.json is created."""
         ret, out, err = _run_cmd(
             f'pyxray --log debug xlcg {self.PACKAGE}',
             timeout=1200)
         assert ret == 0
 
-        reached_path = os.path.join(
-            REPO_ROOT, 'data', 'reached_cg', 'pypi',
-            self.PKG_NAME[0], self.PKG_NAME, self.PKG_VERSION,
-            'reached.json')
-        assert os.path.exists(reached_path), \
-            f"reached.json not found at {reached_path}"
+        _run_artifact(
+            self.PKG_NAME, self.PKG_VERSION, 'reached_cg', 'reached.json')
 
-    def test_gdb_bridges_exist(self):
-        """data/bridges/ (GDB-based) is created by xlcg, distinct from star_bridges."""
+    def test_leaf_bridges_exist(self):
+        """xlcg writes each package's leaf bridges into its run directory."""
         ret, out, err = _run_cmd(
             f'pyxray --log debug xlcg {self.PACKAGE}',
             timeout=1200)
         assert ret == 0
 
-        bridges_path = os.path.join(
-            REPO_ROOT, 'data', 'bridges', 'pypi',
-            self.PKG_NAME[0], self.PKG_NAME, self.PKG_VERSION,
-            'bridges.json')
-        assert os.path.exists(bridges_path), \
-            f"GDB bridges not found at {bridges_path}"
+        found = glob.glob(os.path.join(
+            REPO_ROOT, 'data', 'runs',
+            self.PKG_NAME[0], self.PKG_NAME, self.PKG_VERSION, '*',
+            'leaf_bridges', self.PKG_NAME[0], self.PKG_NAME,
+            self.PKG_VERSION, 'leaf_bridges.json'))
+        assert found, "leaf_bridges.json not found in any run"
 
     def test_unified_cg_package_attribution(self):
         """Native extensions are attributed to their package, not 'system'."""
@@ -362,10 +362,8 @@ class TestXLCG:
             timeout=1200)
         assert ret == 0, f"pyxray xlcg failed:\n{out + err}"
 
-        unified_path = os.path.join(
-            REPO_ROOT, 'data', 'unified_cg', 'pypi',
-            self.PKG_NAME[0], self.PKG_NAME, self.PKG_VERSION,
-            'unified.json')
+        unified_path = _run_artifact(
+            self.PKG_NAME, self.PKG_VERSION, 'xlcg', 'xlcg.json')
         with open(unified_path) as f:
             data = json.load(f)
 
@@ -396,11 +394,11 @@ class TestXLCG:
         assert ret == 0, f"batch bridges failed:\n{out + err}"
 
         for version in ('3.0.2', '2.1.5'):
-            sb_path = os.path.join(
-                REPO_ROOT, 'data', 'star_bridges',
-                'm', 'markupsafe', version, 'starbridges.json')
-            assert os.path.exists(sb_path), \
-                f"starbridges.json missing for markupsafe:{version}"
+            bridges_file = os.path.join(
+                REPO_ROOT, 'data', 'bridges',
+                'm', 'markupsafe', version, 'bridges.json')
+            assert os.path.exists(bridges_file), \
+                f"bridges.json missing for markupsafe:{version}"
 
     def test_source_dir_bare_clone(self):
         """xlcg --source-dir works on a bare git clone of a pip-installable
@@ -419,17 +417,9 @@ class TestXLCG:
         ret, out, err = _run_cmd(cmd, timeout=1200)
         assert ret == 0, f"xlcg --source-dir failed:\n{out + err}"
 
-        unified_path = os.path.join(
-            REPO_ROOT, 'data', 'unified_cg', 'pypi',
-            'm', 'markupsafe', '3.0.3', 'unified.json')
-        assert os.path.exists(unified_path), \
-            f"unified.json not found at {unified_path} after --source-dir run"
+        _run_artifact('markupsafe', '3.0.3', 'xlcg', 'xlcg.json')
 
-        reached_path = os.path.join(
-            REPO_ROOT, 'data', 'reached_cg', 'pypi',
-            'm', 'markupsafe', '3.0.3', 'reached.json')
-        assert os.path.exists(reached_path), \
-            f"reached.json not found at {reached_path} after --source-dir run"
+        _run_artifact('markupsafe', '3.0.3', 'reached_cg', 'reached.json')
 
     def test_dual_install_strategy(self):
         """Default mode produces install/ + install_source/; -W skips source build.
