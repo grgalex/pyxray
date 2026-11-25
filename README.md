@@ -174,7 +174,7 @@ grep buildTransform data/runs/t/thumbor/7.7.4/wheels/reached_cg/reached.json
 PyXray can then extract the concrete cross-language call chains from the client to the vulnerable function:
 
 ```bash
-python3 -m pyxray.call_chain -i data/runs/t/thumbor/7.7.4/wheels/reached_cg/reached.json -s buildTransform
+python3 -m pyxray.tools.call_chain -i data/runs/t/thumbor/7.7.4/wheels/reached_cg/reached.json -s buildTransform
 ```
 
 ```

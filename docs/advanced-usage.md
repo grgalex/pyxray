@@ -143,7 +143,7 @@ grep -r buildTransform data/runs/t/thumbor/7.7.4/wheels/reached_cg/reached.json
 
 Find cross-language call chains reaching a vulnerable function:
 ```bash
-python3 -m pyxray.call_chain \
+python3 -m pyxray.tools.call_chain \
     -i data/runs/t/thumbor/7.7.4/wheels/reached_cg/reached.json \
     -s buildTransform
 ```
