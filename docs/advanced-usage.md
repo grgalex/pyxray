@@ -318,7 +318,7 @@ Input (package:version)
   -> resolve_bridges       -> runs/<snip>/<label>/leaf_bridges/  (leaf bridges)
   -> stitch                -> runs/<snip>/<label>/augstitched_cg/  (PyCG graphs + leaf bridges)
   -> xlcg                  -> data/cache/binary_cg/        (Ghidra via pyhidra, keyed by sha256)
-  -> unify_cg_all_binary   -> runs/<snip>/<label>/xlcg/
+  -> unify                 -> runs/<snip>/<label>/xlcg/
   -> reachability          -> runs/<snip>/<label>/reached_cg/
 ```
 

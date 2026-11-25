@@ -13,7 +13,7 @@ import subprocess
 from pyxray import utils
 from pyxray import find_candidates
 from pyxray import analyze_candidates
-from pyxray import unify_cg_all_binary
+from pyxray import unify
 from pyxray.utils import PyXrayError, normalize_name, namesnip
 from pyxray.installer import PackageInstaller
 
@@ -734,7 +734,7 @@ class XlcgPipeline:
         log.info(f"lib2pkg has {len(self.lib2pkg)} entries")
         for lib, pkg in self.lib2pkg.items():
             log.debug(f"  lib2pkg: {lib} -> {pkg}")
-        unifier = unify_cg_all_binary.Unifier(
+        unifier = unify.Unifier(
             self.augstitched_cg_path, bcg_paths, wheel_d,
             lib2pkg=self.lib2pkg)
         unified_cg = unifier.unify()

@@ -10,7 +10,7 @@
 - Analyse a deployed environment: `--install-dir` and `--app-dir` take a site-packages and an application directory as they are deployed, `scripts/build-target-image.sh` builds the analysis image `FROM` the deployment image, and `--syms-from-source` takes symbol names from debug builds while keeping the deployed paths and linkage (`docs/deployment-scan.md`).
 - `--run-label`: several analyses of one target in one data directory. Each run's artifacts live in their own directory, binary call graphs are content-keyed and shared between runs, and `bridge-reach` reuses the XLCG's cache and analysis tree.
 - `--app-max-iter` and `--pycg-time-budget` bound what PyCG spends on a large target.
-- Modules named for what they do: `pypi_unistitch.py` is `xlcg.py` (class `XlcgPipeline`), `analyze_separate_so.py` is `object_layout.py`, `pyxray_bridges.py` is `bridges.py`, `produce_partial_cg.py` is `python_cg.py` (class `PyCGRunner`).
+- Modules named for what they do: `pypi_unistitch.py` is `xlcg.py` (class `XlcgPipeline`), `analyze_separate_so.py` is `object_layout.py`, `pyxray_bridges.py` is `bridges.py`, `produce_partial_cg.py` is `python_cg.py` (class `PyCGRunner`), `unify_cg_all_binary.py` is `unify.py`.
 - Fix: a submodule is loaded under its real parent package. Every pyyaml bridge was named `_yaml.X` and seven numpy.random modules gave no bridges at all.
 - Fix: libraries behind symlinked install entries are found. The stitcher analysed no package binary at all for such installs.
 - Fix: the analysis stops when gdb cannot attach (no `SYS_PTRACE`) instead of naming every bridge `FUN_<addr>`.
