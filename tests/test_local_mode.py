@@ -8,6 +8,10 @@ import os
 import pytest
 
 from pyxray import utils
+
+from pyxray import paths
+
+from pyxray import ghidra
 from pyxray.installer import PackageInstaller
 from pyxray.utils import PyXrayError
 
@@ -239,7 +243,9 @@ class TestGhidraWarmUp:
     @pytest.fixture(autouse=True)
     def _cold(self, monkeypatch):
         from pyxray import utils
-        monkeypatch.setattr(utils, "_GHIDRA_STARTED", False)
+        from pyxray import paths
+        from pyxray import ghidra
+        monkeypatch.setattr(ghidra, "_STARTED", False)
         self.calls = []
         monkeypatch.setattr(
             utils, "run_cmd_checked",
@@ -247,32 +253,40 @@ class TestGhidraWarmUp:
 
     def test_runs_once_before_a_parallel_batch(self):
         from pyxray import utils
-        assert utils.ghidra_warm_up(pending=3, workers=4) is True
+        from pyxray import paths
+        from pyxray import ghidra
+        assert ghidra.warm_up(pending=3, workers=4) is True
         assert len(self.calls) == 1
         assert "pyhidra.start()" in self.calls[0][-1]
-        assert utils.ghidra_warm_up(pending=3, workers=4) is False
+        assert ghidra.warm_up(pending=3, workers=4) is False
         assert len(self.calls) == 1
 
     def test_nothing_to_race(self):
         from pyxray import utils
-        assert utils.ghidra_warm_up(pending=1, workers=8) is False
-        assert utils.ghidra_warm_up(pending=5, workers=1) is False
-        assert utils.ghidra_warm_up(pending=0, workers=8) is False
+        from pyxray import paths
+        from pyxray import ghidra
+        assert ghidra.warm_up(pending=1, workers=8) is False
+        assert ghidra.warm_up(pending=5, workers=1) is False
+        assert ghidra.warm_up(pending=0, workers=8) is False
         assert self.calls == []
 
     def test_failure_is_a_warning(self, monkeypatch):
         from pyxray import utils
+        from pyxray import paths
+        from pyxray import ghidra
         from pyxray.utils import PyXrayError
 
         def boom(opts, timeout=None, shell=False):
             raise PyXrayError("no java")
         monkeypatch.setattr(utils, "run_cmd_checked", boom)
-        assert utils.ghidra_warm_up(pending=2, workers=2) is False
-        assert utils._GHIDRA_STARTED is False
+        assert ghidra.warm_up(pending=2, workers=2) is False
+        assert ghidra._STARTED is False
 
     def test_bridge_reach_warms_up_for_its_uncached_libraries(
             self, tmp_path, monkeypatch):
         from pyxray import utils
+        from pyxray import paths
+        from pyxray import ghidra
         from pyxray.bridge_reach import BridgeReachAnalyzer
         install = tmp_path / "site"
         (install / "x").mkdir(parents=True)
@@ -287,7 +301,7 @@ class TestGhidraWarmUp:
                                 jobs=2)
         a.find_all_libs()
         seen = []
-        monkeypatch.setattr(utils, "ghidra_warm_up",
+        monkeypatch.setattr(ghidra, "warm_up",
                             lambda pending, workers: seen.append(
                                 (pending, workers)))
         monkeypatch.setattr(BridgeReachAnalyzer, "_do_bincg_single",
@@ -798,7 +812,7 @@ class TestDataLayout:
             assert getattr(wheels, f)("numpy", "2.0.2") == getattr(syms, f)("numpy", "2.0.2")
 
     def test_binary_cg_paths_are_content_keyed(self):
-        f = utils.binary_cg_path
+        f = paths.binary_cg_path
         wheel = f("/g", "from-wheel", "Pillow", "12.2.0", "PIL/_imaging.so", "deadbeef1234")
         source = f("/g", "from-source", "Pillow", "12.2.0", "PIL/_imaging.so", "cafebabe5678")
         assert wheel == "/g/data/cache/binary_cg/from-wheel/p/pillow/12.2.0/PIL/_imaging.so.deadbeef1234.json"

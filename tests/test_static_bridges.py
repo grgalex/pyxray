@@ -623,8 +623,8 @@ class TestDetectorStaticScan:
         monkeypatch.setattr(d, '_base_dir', lambda: str(tree))
         scanned = []
 
-        def scan(paths, root=None, pkg_uuid=None):
-            scanned.append((paths, root, pkg_uuid))
+        def scan(files, root=None, pkg_uuid=None):
+            scanned.append((files, root, pkg_uuid))
             return _static()
         monkeypatch.setattr(sb, 'scan', scan)
         monkeypatch.setattr(sb, 'find_modules',
@@ -663,6 +663,7 @@ class TestDetectorStaticScan:
 
     def test_the_walk_is_followed_by_the_scan(self, tmp_path, monkeypatch):
         from pyxray import utils
+        from pyxray import paths
         d, so, scanned = self._detector(tmp_path, monkeypatch)
         os.remove(d.bridges_path)
         walk = _walk()
@@ -730,10 +731,11 @@ class TestStitcherStaticScan:
 
     def test_reused_bridges_get_the_scan_added(self, tmp_path, monkeypatch):
         from pyxray import bridges, utils
+        from pyxray import paths
         s = self._stitcher(tmp_path, static_scan=True)
         so = tmp_path / 'tree' / 'pkg' / '_m.so'
         so.write_bytes(b'\x7fELF built once')
-        path = Path(utils.package_bridges_path(s.git_root, 'pkg', '1'))
+        path = Path(paths.package_bridges_path(s.git_root, 'pkg', '1'))
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({'bridges': [], 'lib_shas': {
             'pkg___1/pkg/_m.so': utils.sha256_file(str(so))}}))
@@ -761,6 +763,7 @@ class TestStitcherStaticScan:
     def test_resolver_is_told_to_read_the_static_rows(self, tmp_path,
                                                       monkeypatch):
         from pyxray import utils
+        from pyxray import paths
         s = self._stitcher(tmp_path, static_scan=True)
         cmds = []
         monkeypatch.setattr(utils, 'run_cmd',

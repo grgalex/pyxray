@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 
 from pyxray import utils
+
+from pyxray import paths
 from pyxray.bridge_reach import BridgeReachAnalyzer
 
 
@@ -32,7 +34,7 @@ class BridgeReachCacheTests(unittest.TestCase):
     vend = install / 'pillow.libs' / 'libjpeg-8296d2fa.so.62.4.0'; vend.write_bytes(b'vendored')
     other = install / 'numpy' / '_core.so'; other.write_bytes(b'numpy')
     debug = tmp_path / 'install_source' / '_imaging.so'; debug.parent.mkdir(); debug.write_bytes(b'debug-build')
-    run_d = Path(utils.run_dir(str(git_root), 'myapp', '1.0', 'source-syms'))
+    run_d = Path(paths.run_dir(str(git_root), 'myapp', '1.0', 'source-syms'))
     tree = run_d / 'analysis-tree'; tree.mkdir(parents=True)
     for entry in ('pillow.libs', 'numpy'):
         os.symlink(install / entry, tree / entry)
@@ -44,9 +46,9 @@ class BridgeReachCacheTests(unittest.TestCase):
     a.find_all_libs()
     assert sorted(a.libs) == ['PIL/_imaging.cpython-311-x86_64-linux-gnu.so', 'pillow.libs/libjpeg-8296d2fa.so.62.4.0']
     plan = {lib: path for lib, _bp, path in a.plan_binary_cgs()}
-    assert plan['PIL/_imaging.cpython-311-x86_64-linux-gnu.so'] == utils.binary_cg_path(
+    assert plan['PIL/_imaging.cpython-311-x86_64-linux-gnu.so'] == paths.binary_cg_path(
         str(git_root), 'from-source', 'pillow', '12.2.0', 'PIL/_imaging.cpython-311-x86_64-linux-gnu.so', utils.sha256_file(str(debug))[:12])
-    assert plan['pillow.libs/libjpeg-8296d2fa.so.62.4.0'] == utils.binary_cg_path(
+    assert plan['pillow.libs/libjpeg-8296d2fa.so.62.4.0'] == paths.binary_cg_path(
         str(git_root), 'from-wheel', 'pillow', '12.2.0', 'pillow.libs/libjpeg-8296d2fa.so.62.4.0', utils.sha256_file(str(vend))[:12])
 
 
@@ -59,4 +61,4 @@ class BridgeReachCacheTests(unittest.TestCase):
     a.find_all_libs()
     assert a.libs == ['x/ext.so']
     (_lib, _bp, path), = a.plan_binary_cgs()
-    assert path == utils.binary_cg_path(str(tmp_path), 'from-wheel', 'x', '1.0', 'x/ext.so', utils.sha256_file(str(so))[:12])
+    assert path == paths.binary_cg_path(str(tmp_path), 'from-wheel', 'x', '1.0', 'x/ext.so', utils.sha256_file(str(so))[:12])

@@ -11,6 +11,10 @@ import re
 import subprocess
 
 from pyxray import utils
+
+from pyxray import paths
+
+from pyxray import ghidra
 from pyxray import find_candidates
 from pyxray import analyze_candidates
 from pyxray import unify
@@ -55,7 +59,7 @@ class XlcgPipeline:
         self.n2cgpath = None
         # Everything this run produces lives in one directory; the caches it
         # reads (install trees, binary call graphs) are shared and keyed by
-        # content. See utils.run_dir / utils.binary_cg_path.
+        # content. See paths.run_dir / paths.binary_cg_path.
         self.run_dir = installer.run_dir(self.name, self.version)
         self.analysis_tree = installer.analysis_tree(self.name, self.version)
 
@@ -67,7 +71,7 @@ class XlcgPipeline:
 
         # Leaf bridges: one file per package, all inside this run. (A
         # package's bridges, which they are resolved against, are shared
-        # between runs: utils.package_bridges_path.)
+        # between runs: paths.package_bridges_path.)
         self.leaf_bridges_root = os.path.join(self.run_dir, 'leaf_bridges')
 
         self.augstitched_cg_dir = os.path.join(self.run_dir, 'augstitched_cg')
@@ -77,7 +81,7 @@ class XlcgPipeline:
             self.augstitched_cg_dir, 'stats.json')
 
         # The cross-language call graph of this run: runs/<snip>/<label>/xlcg/xlcg.json
-        # (was unified_cg/unified.json; utils.xlcg_path reads either).
+        # (was unified_cg/unified.json; paths.xlcg_path reads either).
         self.unified_cg_dir = os.path.join(self.run_dir, 'xlcg')
         self.unified_cg_path = os.path.join(self.unified_cg_dir, 'xlcg.json')
 
@@ -284,9 +288,9 @@ class XlcgPipeline:
         bridges path."""
         from pyxray.bridges import BridgeDetector
         pkg, ver = utils.pkg_name_to_tuple(dep)
-        new = utils.package_bridges_path(self.git_root, pkg, ver)
-        path = utils.existing_or_legacy(
-            new, utils.legacy_package_bridges_path(self.git_root, pkg, ver),
+        new = paths.package_bridges_path(self.git_root, pkg, ver)
+        path = paths.existing_or_legacy(
+            new, paths.legacy_package_bridges_path(self.git_root, pkg, ver),
             f"bridges of {pkg}:{ver}")
         if os.path.exists(path) and not self.installer.always \
                 and self.bridges_match_tree(path, tree):
@@ -324,7 +328,7 @@ class XlcgPipeline:
             if self._leaf_bridges_current(leaf_path):
                 log.info(f"Leaf bridges file {leaf_path} exists — skipping")
                 continue
-            leaf_path = utils.leaf_bridges_path(self.run_dir, pkg, ver)
+            leaf_path = paths.leaf_bridges_path(self.run_dir, pkg, ver)
             utils.create_dir(leaf_dir)
             if self.bridges_from == 'bridges':
                 bridges_file = self.package_bridges(dep, source_d)
@@ -358,9 +362,9 @@ class XlcgPipeline:
         made before the rename (`bridges/<snip>/bridges.json`) when only that
         exists."""
         pkg, ver = utils.pkg_name_to_tuple(pkg_spec)
-        return utils.existing_or_legacy(
-            utils.leaf_bridges_path(self.run_dir, pkg, ver),
-            utils.legacy_leaf_bridges_path(self.run_dir, pkg, ver),
+        return paths.existing_or_legacy(
+            paths.leaf_bridges_path(self.run_dir, pkg, ver),
+            paths.legacy_leaf_bridges_path(self.run_dir, pkg, ver),
             f"leaf bridges of {pkg}:{ver}")
 
     def stitch_python_cgs(self):
@@ -424,7 +428,7 @@ class XlcgPipeline:
             raise PyXrayError(f"No output path for lib {lib}")
 
         if os.path.exists(output_path) and not self.binary_always:
-            utils.bincg_add_fun_suffix(lib, output_path)
+            ghidra.add_fun_suffix(lib, output_path)
             pkg_name = self.lib2pkg.get(lib, "SYSTEM")
             log.info(f"Binary CG of {lib} ({pkg_name}) exists — skipping")
             return
@@ -440,7 +444,7 @@ class XlcgPipeline:
             log.info(cmd)
             utils.run_cmd_checked(cmd, timeout=None)
 
-        utils.bincg_add_fun_suffix(lib, output_path)
+        ghidra.add_fun_suffix(lib, output_path)
         log.info(f"Stored binary cg at: {output_path}")
 
     def find_all_libs(self):
@@ -569,7 +573,7 @@ class XlcgPipeline:
                     binary_path = deployed
                 origin = ('from-source' if lib in self.lib2symsrc
                           else 'from-wheel')
-                bcg_path = utils.binary_cg_path(
+                bcg_path = paths.binary_cg_path(
                     self.git_root, origin, pkg, ver, lib,
                     utils.sha256_file(binary_path)[:12])
 
@@ -584,7 +588,7 @@ class XlcgPipeline:
                 binary_path = system_dep
                 lib = system_dep.split('/')[-1]
 
-                bcg_path = utils.binary_cg_path(
+                bcg_path = paths.binary_cg_path(
                     self.git_root, 'from-system', None, None, lib,
                     utils.sha256_file(binary_path)[:12])
 
@@ -597,7 +601,7 @@ class XlcgPipeline:
         workers = self.installer.jobs or min(32, (os.cpu_count() or 1) * 2)
         pending = sum(1 for lib, _bp in tasks if self.binary_always
                       or not os.path.exists(self.lib2bcg[lib]))
-        utils.ghidra_warm_up(pending, workers)
+        ghidra.warm_up(pending, workers)
 
         failures = []
         with concurrent.futures.ThreadPoolExecutor(

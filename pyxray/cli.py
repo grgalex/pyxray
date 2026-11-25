@@ -31,6 +31,7 @@ import urllib.error
 
 from pyxray import __version__
 from pyxray import utils
+from pyxray import paths
 from pyxray.utils import PyXrayError
 from pyxray.installer import PackageInstaller
 
@@ -260,7 +261,7 @@ def _do_bridges_single(pkg_spec, git_root, always, jobs=1,
         _link_local(inst, install_dir, name, version, app)
         inst.resolve_deps(name, version)
 
-    tree = utils.analysis_tree_path(git_root, analysis_of, inst.run_label) \
+    tree = paths.analysis_tree_path(git_root, analysis_of, inst.run_label) \
         if analysis_of else None
     detector = BridgeDetector(name, version, git_root, inst,
                               analysis_tree=tree, static_scan=static_scan)
@@ -270,7 +271,7 @@ def _do_bridges_single(pkg_spec, git_root, always, jobs=1,
 
 def cmd_bridges(args):
     """Find Python-to-native bridges for packages."""
-    git_root = utils.find_git_root()
+    git_root = paths.find_git_root()
     packages = resolve_packages(args)
 
     log.info(f"Bridge detection for {len(packages)} package(s), "
@@ -343,7 +344,7 @@ def _do_bridge_reach_single(pkg_spec, git_root, always, binary_always,
 
 def cmd_bridge_reach(args):
     """Compute native reachability from all bridges."""
-    git_root = utils.find_git_root()
+    git_root = paths.find_git_root()
     packages = resolve_packages(args)
 
     log.info(f"Bridge reachability for {len(packages)} package(s), "
@@ -480,7 +481,7 @@ def _do_xlcg_single(pkg_spec, git_root, always, binary_always, jobs=1,
 
 def cmd_xlcg(args):
     """Compute the cross-language call graph for packages."""
-    git_root = utils.find_git_root()
+    git_root = paths.find_git_root()
     packages = resolve_packages(args)
 
     log.info(f"XLCG pipeline for {len(packages)} package(s), "
@@ -537,7 +538,7 @@ def cmd_static_bridges(args):
 
 def cmd_bloat(args):
     """Calculate dependency bloat for packages."""
-    git_root = utils.find_git_root()
+    git_root = paths.find_git_root()
     packages = resolve_packages(args)
 
     for pkg_spec in packages:
@@ -550,7 +551,7 @@ def cmd_bloat(args):
         run_dir = inst.run_dir(name, version)
 
         install_dir = inst.full_dir(name, version)
-        unified_path = utils.xlcg_path(run_dir)
+        unified_path = paths.xlcg_path(run_dir)
         reached_path = os.path.join(run_dir, 'reached_cg', 'reached.json')
 
         for path, label in [

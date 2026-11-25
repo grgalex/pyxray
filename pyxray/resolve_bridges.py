@@ -19,7 +19,7 @@ PyCG names a package's compiled module as an internal module whose
   same ctypes extractors, each pointer is mapped through /proc/self/maps to
   (file, vaddr), and the function is named from the ELF symbol starting at
   that vaddr -- or, when there is none, the way Ghidra names it
-  (`utils.bincg_fun_node_name`), as `address_target` always did.
+  (`ghidra.fun_node_name`), as `address_target` always did.
 - `/M/a.b...z` (a method on something `M.a` returned): identity first; when
   the chain imports nothing, the pattern `<M>**.z` against the package's
   bridges in M's file: every row whose attribute is `z` (preferably of type
@@ -48,6 +48,7 @@ import types
 from pyxray import analyze_candidates as ac
 from pyxray import elf
 from pyxray import utils
+from pyxray import ghidra
 from pyxray.object_layout import chain_attrs, type_name
 
 log = logging.getLogger(__name__)
@@ -120,10 +121,10 @@ def name_address(addr, maps, index, sysdir, toolchain=None):
         symbol = None
     if symbol:
         return rel, symbol
-    delta = utils.ghidra_address_delta(full)
+    delta = ghidra.address_delta(full)
     if delta is None:
         return None, OUTSIDE_TREE, path
-    return rel, utils.bincg_fun_node_name(vaddr, rel, delta)
+    return rel, ghidra.fun_node_name(vaddr, rel, delta)
 
 
 # ---------------------------------------------------------------------------

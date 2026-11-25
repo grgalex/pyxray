@@ -33,6 +33,10 @@ from pathlib import Path
 import networkx as nx
 
 from pyxray import utils
+
+from pyxray import paths
+
+from pyxray import ghidra
 from pyxray import native_link
 from pyxray.utils import PyXrayError, namesnip
 from pyxray.bridges import BridgeDetector
@@ -56,14 +60,14 @@ class BridgeReachAnalyzer:
         self.snip = namesnip(name, version)
 
         # The package's bridges (shared with 'pyxray bridges' and xlcg)
-        self.bridges_path = utils.package_bridges_path(
+        self.bridges_path = paths.package_bridges_path(
             git_root, name, version)
-        self.legacy_bridges_path = utils.legacy_package_bridges_path(
+        self.legacy_bridges_path = paths.legacy_package_bridges_path(
             git_root, name, version)
 
         # Binary call graphs: the same cache as 'pyxray xlcg', keyed by
         # origin (from-wheel / from-source), owning package and the sha256 of
-        # the exact file analysed (utils.binary_cg_path). A run that already
+        # the exact file analysed (paths.binary_cg_path). A run that already
         # produced the XLCG therefore costs bridge-reach no Ghidra at all.
         #
         # analysis_of = "<name>:<version>" of a completed run whose analysis
@@ -77,9 +81,9 @@ class BridgeReachAnalyzer:
         self.first_comp2pkg = {}
         if analysis_of:
             tname, tver = analysis_of.split(':', 1)
-            run_d = self.run_d = utils.run_dir(
+            run_d = self.run_d = paths.run_dir(
                 git_root, tname, tver, installer.run_label)
-            tree = utils.analysis_tree_path(git_root, analysis_of,
+            tree = paths.analysis_tree_path(git_root, analysis_of,
                                             installer.run_label)
             fc = os.path.join(run_d, 'first_comp2pkg.json')
             if not os.path.isdir(tree):
@@ -129,7 +133,7 @@ class BridgeReachAnalyzer:
         detector.process()
 
     def existing_bridges_path(self):
-        return utils.existing_or_legacy(
+        return paths.existing_or_legacy(
             self.bridges_path, self.legacy_bridges_path,
             f"bridges of {self.name}:{self.version}")
 
@@ -228,7 +232,7 @@ class BridgeReachAnalyzer:
                 pkg, ver = self.name, self.version
             digest = utils.sha256_file(binary_path)
             self.lib2sha[lib] = digest
-            bcg_path = utils.binary_cg_path(self.git_root, origin, pkg, ver,
+            bcg_path = paths.binary_cg_path(self.git_root, origin, pkg, ver,
                                             lib, digest[:12])
             tasks.append((lib, binary_path, bcg_path))
         return tasks
@@ -250,7 +254,7 @@ class BridgeReachAnalyzer:
     def _do_bincg_single(self, lib, binary_path, output_path):
         """Generate binary CG for a single .so via Ghidra."""
         if os.path.exists(output_path) and not self.binary_always:
-            utils.bincg_add_fun_suffix(lib, output_path)
+            ghidra.add_fun_suffix(lib, output_path)
             log.info(f"Binary CG for {lib} exists -- skipping")
             return
 
@@ -283,7 +287,7 @@ class BridgeReachAnalyzer:
                     if proc in self._active_procs:
                         self._active_procs.remove(proc)
 
-        utils.bincg_add_fun_suffix(lib, output_path)
+        ghidra.add_fun_suffix(lib, output_path)
         log.info(f"Generated binary CG for {lib}")
 
     def generate_binary_cgs(self):
@@ -293,7 +297,7 @@ class BridgeReachAnalyzer:
             self.lib2bcg[lib] = bcg_path
         cached = sum(1 for _l, _b, op in tasks if os.path.exists(op))
         log.info(f"Binary CGs: {cached} of {len(tasks)} already in the cache")
-        utils.ghidra_warm_up(
+        ghidra.warm_up(
             len(tasks) if self.binary_always else len(tasks) - cached,
             self.jobs)
 
@@ -363,7 +367,7 @@ class BridgeReachAnalyzer:
         run's ldd closure whose call graph the cache already holds.
 
         The XLCG stage analysed exactly these files, keyed by basename and
-        content (`utils.binary_cg_path`, 'from-system'), so a call that leaves
+        content (`paths.binary_cg_path`, 'from-system'), so a call that leaves
         the package into libc or libGL lands in a graph that is already there
         and costs no Ghidra. A system library Ghidra never ran on is left
         unresolved rather than resolved into some other library exporting the
@@ -384,7 +388,7 @@ class BridgeReachAnalyzer:
             if not os.path.exists(dep):
                 missing.append(dep)
                 continue
-            cg = utils.binary_cg_path(self.git_root, 'from-system', None, None,
+            cg = paths.binary_cg_path(self.git_root, 'from-system', None, None,
                                       dep, utils.sha256_file(dep)[:12])
             if os.path.exists(cg):
                 found[os.path.basename(dep)] = (dep, cg)
@@ -551,7 +555,7 @@ class BridgeReachAnalyzer:
             # for the very file whose addresses were read. Believing one that
             # came from another build of the library would invent an edge into
             # an unrelated function, so check the file identity first.
-            if utils.is_address_derived_target(cfunc):
+            if ghidra.is_address_derived_target(cfunc):
                 detected_sha = self.bridge_lib_shas.get(lib_raw)
                 analysed_sha = self.lib2sha.get(lib_rel)
                 if detected_sha and analysed_sha and detected_sha != analysed_sha:

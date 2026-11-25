@@ -15,6 +15,7 @@ from pathlib import Path
 
 from pyxray import objects
 from pyxray import utils
+from pyxray import ghidra
 
 log = logging.getLogger(__name__)
 
@@ -527,11 +528,11 @@ class Analyzer():
         rel = self.lib_index().get(os.path.realpath(mapped_path))
         if rel is None:
             return None
-        delta = utils.ghidra_address_delta(
+        delta = ghidra.address_delta(
             os.path.join(self.sysdir_path, rel))
         if delta is None:
             return None
-        return rel, utils.bincg_fun_node_name(vaddr, rel, delta)
+        return rel, ghidra.fun_node_name(vaddr, rel, delta)
 
     def check_bingo(self, obj, pyname):
         ret = 0

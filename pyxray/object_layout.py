@@ -19,6 +19,8 @@ import tempfile
 
 from pyxray import objects
 from pyxray import utils
+from pyxray import paths
+from pyxray import ghidra
 
 # Placeholder for missing variable referenced in original code
 PACKAGES_3 = []
@@ -953,12 +955,12 @@ class Analyzer():
         rel = self.lib_index().get(os.path.realpath(mapped_path))
         if rel is None:
             return None
-        delta = utils.ghidra_address_delta(
+        delta = ghidra.address_delta(
             os.path.join(self.sysdir_path, rel))
         if delta is None:
             return None
         return (os.path.join(self.pkg_uuid, rel),
-                utils.bincg_fun_node_name(vaddr, rel, delta))
+                ghidra.fun_node_name(vaddr, rel, delta))
 
     def _row(self, pair, cfunc, library):
         row = dict(objects.PyCBridge(pair['pyname'], cfunc, library).to_dict(),

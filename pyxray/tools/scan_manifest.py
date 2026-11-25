@@ -35,6 +35,8 @@ import sys
 from pathlib import Path
 
 from pyxray import utils
+
+from pyxray import paths
 from pyxray.utils import namesnip, normalize_name
 
 
@@ -234,7 +236,7 @@ def main(argv=None):
                     help='exit 0 even when invariants are violated')
     args = ap.parse_args(argv)
 
-    data_root = args.data_root or os.path.join(utils.find_git_root(), 'data')
+    data_root = args.data_root or os.path.join(paths.find_git_root(), 'data')
     meta = dict(kv.split('=', 1) for kv in args.meta)
     manifest = build_manifest(args.package, data_root, meta, args.tool_prefix,
                               args.dpkg_baseline, args.run_label)

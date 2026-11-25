@@ -7,6 +7,8 @@ from pathlib import Path
 import networkx as nx
 
 from pyxray import utils
+
+from pyxray import paths
 from pyxray.utils import namesnip
 
 log = logging.getLogger(__name__)
@@ -148,8 +150,8 @@ class ReachabilityAnalyzer:
     def find_callgraphs(self):
         if self.target_package:
             name, version = utils.pkg_name_to_tuple(self.target_package)
-            rd = utils.run_dir(self.git_root, name, version, self.run_label)
-            inpath = utils.xlcg_path(rd)
+            rd = paths.run_dir(self.git_root, name, version, self.run_label)
+            inpath = paths.xlcg_path(rd)
             if os.path.exists(inpath):
                 self.cg_paths = [inpath]
                 self.cg2out[inpath] = os.path.join(

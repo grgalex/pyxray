@@ -13,6 +13,8 @@ import os
 import struct
 
 from pyxray import utils
+
+from pyxray import ghidra
 from pyxray import analyze_candidates
 from pyxray import object_layout
 
@@ -44,18 +46,18 @@ def _elf(path, min_vaddr=0):
 class TestGhidraAddressNaming:
     def test_shared_object_is_rebased_to_the_default_image_base(self, tmp_path):
         so = _elf(tmp_path / 'lib.so', min_vaddr=0)
-        assert utils.elf_min_load_vaddr(str(so)) == 0
-        assert utils.ghidra_address_delta(str(so)) == 0x100000
+        assert ghidra.elf_min_load_vaddr(str(so)) == 0
+        assert ghidra.address_delta(str(so)) == 0x100000
 
     def test_non_pie_keeps_its_own_addresses(self, tmp_path):
         exe = _elf(tmp_path / 'prog', min_vaddr=0x400000)
-        assert utils.ghidra_address_delta(str(exe)) == 0
+        assert ghidra.address_delta(str(exe)) == 0
 
     def test_not_an_elf(self, tmp_path):
         junk = tmp_path / 'notelf'
         junk.write_bytes(b'MZ\x00\x00')
-        assert utils.elf_min_load_vaddr(str(junk)) is None
-        assert utils.ghidra_address_delta(str(junk)) is None
+        assert ghidra.elf_min_load_vaddr(str(junk)) is None
+        assert ghidra.address_delta(str(junk)) is None
 
     def test_name_is_the_one_the_binary_call_graph_uses(self, tmp_path):
         """The name produced here must be byte-identical to the node name in
@@ -65,11 +67,11 @@ class TestGhidraAddressNaming:
         cg.write_text(json.dumps(
             {'library': lib, 'edges': [],
              'nodes': {'0': {'name': 'FUN_00100cd0'}}}))
-        utils.bincg_add_fun_suffix(lib, str(cg))
+        ghidra.add_fun_suffix(lib, str(cg))
         from_graph = json.loads(cg.read_text())['nodes']['0']['name']
-        assert utils.bincg_fun_node_name(0xcd0, lib) == from_graph
-        assert utils.is_address_derived_target(from_graph)
-        assert not utils.is_address_derived_target('pyopencv_cv_imread')
+        assert ghidra.fun_node_name(0xcd0, lib) == from_graph
+        assert ghidra.is_address_derived_target(from_graph)
+        assert not ghidra.is_address_derived_target('pyopencv_cv_imread')
 
 
 class TestProcessMaps:

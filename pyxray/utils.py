@@ -190,52 +190,10 @@ def run_cmd_checked(opts, timeout=None, shell=False):
     return out, err
 
 
-_GHIDRA_STARTED = False
-
-
-def ghidra_warm_up(pending, workers):
-    """Start Ghidra once, alone, before `workers` instances start at once.
-
-    pyhidra's first start on a machine writes the user settings directory:
-    it creates it, saves the JDK it found and installs its plugin there.
-    Several first starts race on those writes and the losers die on
-    startup ("Failed to create directory ...", LaunchSupport exit 1), so
-    a scan's first parallel batch lost libraries at random. With fewer
-    than two uncached libraries, or one worker, nothing races. Returns
-    whether a warm-up ran; a failed one is a warning, the per-library
-    retry still stands."""
-    global _GHIDRA_STARTED
-    if _GHIDRA_STARTED or pending < 2 or workers < 2:
-        return False
-    import sys
-    log.info("Starting Ghidra once before the parallel binary call graphs")
-    try:
-        run_cmd_checked([sys.executable, '-c',
-                         'import pyhidra; pyhidra.start()'], timeout=900)
-    except PyXrayError as e:
-        log.warning(f"Ghidra warm-up failed; parallel starts may race: "
-                    f"{str(e)[:200]}")
-        return False
-    _GHIDRA_STARTED = True
-    return True
-
-
 def create_dir(path):
     p = Path(path)
     if not p.exists():
         p.mkdir(parents=True)
-
-
-def find_git_root():
-    path = Path.cwd()
-    if (path/".git").exists():
-        return path.as_posix()
-    for parent in path.parents:
-        if (parent/".git").exists():
-            return parent.as_posix()
-    # Not inside a git repo — use cwd as data root
-    log.warning(f"Not inside a git repository; using {path} as data root")
-    return path.as_posix()
 
 
 def sha256_file(path, chunk=1 << 20):
@@ -264,79 +222,6 @@ def sha256_file(path, chunk=1 << 20):
 # the user or by pip, not results.
 
 
-def xlcg_path(run_d):
-    """The run's XLCG file: xlcg/xlcg.json, or the pre-rename unified_cg/unified.json
-    when only that exists (older runs)."""
-    new = os.path.join(run_d, 'xlcg', 'xlcg.json')
-    old = os.path.join(run_d, 'unified_cg', 'unified.json')
-    return old if (not os.path.exists(new) and os.path.exists(old)) else new
-
-
-def package_bridges_path(git_root, name, version):
-    """A package's bridges: every Python-to-native bridge its extension
-    modules expose, found by the module walk (`pyxray bridges`)."""
-    return os.path.join(git_root, 'data', 'bridges', namesnip(name, version),
-                        'bridges.json')
-
-
-def legacy_package_bridges_path(git_root, name, version):
-    """Where a package's bridges lived before the rename."""
-    return os.path.join(git_root, 'data', 'star_bridges',
-                        namesnip(name, version), 'starbridges.json')
-
-
-def leaf_bridges_path(run_d, name, version):
-    """A run's leaf bridges of one package: its bridges that the package's
-    Python call graph reaches, attached to the names it reaches them by."""
-    return os.path.join(run_d, 'leaf_bridges', namesnip(name, version),
-                        'leaf_bridges.json')
-
-
-def legacy_leaf_bridges_path(run_d, name, version):
-    """Where a run's leaf bridges lived before the rename."""
-    return os.path.join(run_d, 'bridges', namesnip(name, version),
-                        'bridges.json')
-
-
-def existing_or_legacy(new, old, what):
-    """`new` unless only `old` exists, in which case `old`, said out loud:
-    data written before a rename is read where it is, not recomputed."""
-    if not os.path.exists(new) and os.path.exists(old):
-        log.info(f"{what}: found under its old name at {old} "
-                 f"(new name: {new})")
-        return old
-    return new
-
-
-def run_dir(git_root, name, version, run_label):
-    """Directory holding every artifact of one analysis run."""
-    return os.path.join(git_root, 'data', 'runs',
-                        namesnip(name, version), run_label)
-
-
-def analysis_tree_path(git_root, analysis_of, run_label):
-    """The analysis tree of a completed run named `<name>:<version>`."""
-    name, version = analysis_of.split(':', 1)
-    return os.path.join(run_dir(git_root, name, version, run_label),
-                        'analysis-tree')
-
-
-def binary_cg_path(git_root, origin, pkg, version, lib, digest):
-    """Cache path of one binary call graph.
-
-    `origin` says where the analysed file came from ('from-wheel',
-    'from-source', 'from-system'), which is what a reader wants to know at a
-    glance; `digest` is the sha256 prefix of that exact file, which is what
-    makes reuse correct. Two builds of the same version, or the same library in
-    two images, never collide.
-    """
-    if origin == 'from-system':
-        return os.path.join(git_root, 'data', 'cache', 'binary_cg', origin,
-                            f"{os.path.basename(lib)}.{digest}.json")
-    return os.path.join(git_root, 'data', 'cache', 'binary_cg', origin,
-                        namesnip(pkg, version), f"{lib}.{digest}.json")
-
-
 def write_json_atomic(path, data, indent=2):
     """Write JSON data to path atomically (write .tmp then rename)."""
     tmp = path + '.tmp'
@@ -349,25 +234,6 @@ def find_closest_match(query, options):
     import Levenshtein
     distances = {option: Levenshtein.distance(query, option) for option in options}
     return min(distances, key=distances.get)
-
-
-def bincg_add_fun_suffix(lib, bincg_path):
-    # Add extra lib-specific suffix on FUN_* nodes to avoid clashes
-    # with similarly-named nodes from other binaries when stitching.
-    suffix = lib.replace('/', '_')
-    with open(bincg_path, 'r') as infile:
-        cg = json.loads(infile.read())
-    nodes = cg["nodes"]
-    for k in nodes.keys():
-        if nodes[k]["name"].startswith("FUN_"):
-            # Already processed
-            if suffix in nodes[k]["name"]:
-                return
-            newname = nodes[k]["name"] + '_' + suffix
-            cg["nodes"][k]["name"] = newname
-
-    with open(bincg_path, 'w') as outfile:
-        outfile.write(json.dumps(cg, indent=2))
 
 
 # ---------------------------------------------------------------------------
@@ -385,43 +251,6 @@ def bincg_add_fun_suffix(lib, bincg_path):
 # Ghidra names such a function after its address, so the address is still a
 # usable join key. These helpers turn a runtime address into the node name the
 # binary call graph gives that function.
-
-# Ghidra rebases an object whose lowest PT_LOAD vaddr is 0 — every shared
-# library, and every PIE — onto this image base, so a function at file vaddr
-# 0xcd0 is `FUN_00100cd0`. A non-PIE executable keeps its own vaddrs.
-GHIDRA_DEFAULT_IMAGE_BASE = 0x100000
-
-
-def elf_min_load_vaddr(path):
-    """Lowest p_vaddr among the PT_LOAD segments, or None if not an ELF."""
-    from pyxray.elf import read_or_none
-    elf = read_or_none(path)
-    return elf.min_load_vaddr() if elf is not None else None
-
-
-def ghidra_address_delta(path):
-    """What Ghidra adds to a file vaddr of this binary, or None if unknown."""
-    min_vaddr = elf_min_load_vaddr(path)
-    if min_vaddr is None:
-        return None
-    return GHIDRA_DEFAULT_IMAGE_BASE if min_vaddr == 0 else 0
-
-
-def bincg_fun_node_name(vaddr, lib, delta=GHIDRA_DEFAULT_IMAGE_BASE):
-    """Name of the call-graph node for the unnamed function at `vaddr`.
-
-    Ghidra labels it `FUN_<8 hex digits>` of its rebased address;
-    `bincg_add_fun_suffix` then appends the library path so that two binaries
-    cannot collide. Producing the final name here means an address-matched
-    bridge needs no special case in any consumer: it is an ordinary
-    symbol-named bridge whose symbol happens to be Ghidra's label.
-    """
-    return "FUN_%08x_%s" % (vaddr + delta, lib.replace('/', '_'))
-
-
-def is_address_derived_target(cfunc):
-    """Was this bridge target named after an address rather than a symbol?"""
-    return isinstance(cfunc, str) and cfunc.startswith('FUN_')
 
 
 class ProcessMaps:

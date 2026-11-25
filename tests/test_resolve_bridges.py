@@ -28,6 +28,8 @@ import pytest
 from pyxray import elf
 from pyxray import resolve_bridges as rb
 from pyxray import utils
+from pyxray import paths
+from pyxray import ghidra
 from pyxray.object_layout import chain_attrs
 from tests.test_elf import TEXT_ADDR, build_elf
 
@@ -194,7 +196,7 @@ class TestNameAddress:
         # no symbol at the address: Ghidra's name for it
         assert rb.name_address(0x7f0000000000 + TEXT_ADDR + 0x40, maps,
                                rb.lib_index(str(tree)), str(tree)) == \
-            ('pkg/mod.so', utils.bincg_fun_node_name(
+            ('pkg/mod.so', ghidra.fun_node_name(
                 TEXT_ADDR + 0x40, 'pkg/mod.so'))
 
 
@@ -619,7 +621,7 @@ class TestPackageBridges:
             def __init__(self, pkg, ver, git_root, installer,
                          analysis_tree=None, static_scan=False):
                 walks.append((pkg, ver, analysis_tree))
-                self.path = utils.package_bridges_path(git_root, pkg, ver)
+                self.path = paths.package_bridges_path(git_root, pkg, ver)
 
             def process(self, force=False, install=True):
                 assert force and not install
@@ -638,7 +640,7 @@ class TestPackageBridges:
     def test_bridges_made_from_the_same_binaries_are_reused(
             self, tmp_path, monkeypatch):
         s, so, walks = self._setup(tmp_path, monkeypatch)
-        path = Path(utils.package_bridges_path(s.git_root, 'pillow',
+        path = Path(paths.package_bridges_path(s.git_root, 'pillow',
                                                '12.2.0'))
         self._write(path, utils.sha256_file(str(so)))
         assert s.package_bridges('pillow:12.2.0', s.analysis_tree) == \
@@ -648,7 +650,7 @@ class TestPackageBridges:
     def test_bridges_of_other_binaries_are_walked_again(self, tmp_path,
                                                         monkeypatch):
         s, so, walks = self._setup(tmp_path, monkeypatch)
-        path = Path(utils.package_bridges_path(s.git_root, 'pillow',
+        path = Path(paths.package_bridges_path(s.git_root, 'pillow',
                                                '12.2.0'))
         self._write(path, '0' * 64)
         assert s.package_bridges('pillow:12.2.0', s.analysis_tree) == \
@@ -657,7 +659,7 @@ class TestPackageBridges:
 
     def test_old_name_is_read_and_said(self, tmp_path, monkeypatch, caplog):
         s, so, walks = self._setup(tmp_path, monkeypatch)
-        old = Path(utils.legacy_package_bridges_path(s.git_root, 'pillow',
+        old = Path(paths.legacy_package_bridges_path(s.git_root, 'pillow',
                                                      '12.2.0'))
         assert old.name == 'starbridges.json' and 'star_bridges' in str(old)
         self._write(old, utils.sha256_file(str(so)))
@@ -686,7 +688,7 @@ class TestPackageBridges:
 
     def test_old_leaf_bridges_of_a_run_are_read(self, tmp_path, caplog):
         s = TestBridgesFromFlag()._stitcher(tmp_path, 'leaf-bridges')
-        old = Path(utils.legacy_leaf_bridges_path(s.run_dir, 'pillow',
+        old = Path(paths.legacy_leaf_bridges_path(s.run_dir, 'pillow',
                                                   '12.2.0'))
         old.parent.mkdir(parents=True)
         old.write_text(json.dumps({'internal': [], 'external': []}))
@@ -728,15 +730,15 @@ def _fasten(product, internal, external=(), internal_calls=(),
 def _stitch(tmp_path, cgs, tables, tl2pkg=None):
     """`tables`: (package, leaf-bridges table) pairs."""
     from pyxray import stitch
-    paths = []
+    cg_paths = []
     for i, cg in enumerate(cgs):
         p = tmp_path / f'cg{i}.json'
         p.write_text(json.dumps(cg))
-        paths.append(str(p))
+        cg_paths.append(str(p))
     tl = tmp_path / 'tl2pkg.json'
     tl.write_text(json.dumps(tl2pkg or {}))
     out = tmp_path / 'out.json'
-    st = stitch.MyStitcher(paths, str(tl), str(out), str(tmp_path),
+    st = stitch.MyStitcher(cg_paths, str(tl), str(out), str(tmp_path),
                            str(tmp_path / 'stats.json'),
                            bridges=stitch.bridges_by_namespace(tables))
     st.stitch()
@@ -840,15 +842,15 @@ def test_stitch_keys_leaf_bridges_by_package(tmp_path):
     table = {'internal': [{'pyname': '/util/helper', 'cfunc': 'h',
                            'library': 'x.so'}], 'external': []}
     from pyxray import stitch
-    paths = []
+    cg_paths = []
     for i, cg in enumerate([app, other]):
         p = tmp_path / f'cg{i}.json'
         p.write_text(json.dumps(cg))
-        paths.append(str(p))
+        cg_paths.append(str(p))
     tab = tmp_path / 'leaf.json'
     tab.write_text(json.dumps(table))
     out = tmp_path / 'out.json'
-    stitch.MyStitcher(paths, None, str(out), str(tmp_path), None,
+    stitch.MyStitcher(cg_paths, None, str(out), str(tmp_path), None,
                       bridges=stitch.load_leaf_bridges(
                           [f'App:1.0={tab}'])).stitch()
     got = {(n['URI'], n['metadata']['package']): n['metadata']['bridges']
@@ -868,6 +870,8 @@ def test_xlcg_stitches_pycg_graphs_with_the_leaf_bridges(tmp_path,
     """No augmented copy of any graph: the stitcher gets PyCG's files and
     every package's leaf-bridges file."""
     from pyxray import utils as u
+    from pyxray import paths
+    from pyxray import ghidra
     s = TestBridgesFromFlag()._stitcher(tmp_path, 'bridges')
     s.augstitched_cg_dir = os.path.join(s.run_dir, 'augstitched_cg')
     s.augstitched_cg_path = os.path.join(s.augstitched_cg_dir, 'a.json')

@@ -31,6 +31,8 @@ import os
 import sys
 
 from pyxray import utils
+
+from pyxray import paths
 from pyxray.installer import PackageInstaller
 from pyxray.utils import PyXrayError, normalize_name
 
@@ -57,7 +59,7 @@ def main(argv=None):
         format='%(asctime)s [%(levelname)s] %(message)s',
         datefmt='%H:%M:%S')
 
-    git_root = utils.find_git_root()
+    git_root = paths.find_git_root()
     name, version = args.package.split(':', 1)
     build_options = None
     if args.build_options:

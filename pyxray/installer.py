@@ -13,6 +13,8 @@ import subprocess
 from pathlib import Path
 
 from pyxray import utils
+
+from pyxray import paths
 from pyxray import elf as elf_reader
 from pyxray.utils import PyXrayError, normalize_name
 
@@ -42,7 +44,7 @@ class PackageInstaller:
         # (gdb bridge detection, Ghidra) while every label, the library set
         # and the ldd closure still come from the deployed files.
         self.syms_from_source = syms_from_source
-        # Names this analysis run inside the data directory (see utils.run_dir).
+        # Names this analysis run inside the data directory (see paths.run_dir).
         # Defaults to what the run analyses, so two modes of one target never
         # collide by accident.
         self.run_label = run_label or ('source-syms' if syms_from_source
@@ -949,7 +951,7 @@ class PackageInstaller:
 
     def run_dir(self, name, version):
         """Directory holding every artifact of this analysis run."""
-        return utils.run_dir(self.git_root, name, version, self.run_label)
+        return paths.run_dir(self.git_root, name, version, self.run_label)
 
     def analysis_tree(self, name, version):
         """The exact set of binaries this run analyses.
@@ -969,7 +971,7 @@ class PackageInstaller:
         """Record how the target was provided (for later subcommands such
         as bloat, which run in a fresh process) and in which analysis mode.
 
-        Each run has its own directory (see utils.run_dir), so two modes of
+        Each run has its own directory (see paths.run_dir), so two modes of
         one target coexist; this file records which run this directory holds.
         """
         path = self.target_info_path(name, version)

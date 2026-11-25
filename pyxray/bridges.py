@@ -6,6 +6,8 @@ import logging
 from pathlib import Path
 
 from pyxray import utils
+
+from pyxray import paths
 from pyxray.utils import PyXrayError, namesnip
 from pyxray.installer import PackageInstaller
 
@@ -34,10 +36,10 @@ class BridgeDetector:
 
         # The package's bridges: data/bridges/<snip>/bridges.json, or the
         # file a scan wrote before the rename when only that exists.
-        self.bridges_path = utils.package_bridges_path(
+        self.bridges_path = paths.package_bridges_path(
             git_root, package, version)
         self.bridges_dir = os.path.dirname(self.bridges_path)
-        self.legacy_bridges_path = utils.legacy_package_bridges_path(
+        self.legacy_bridges_path = paths.legacy_package_bridges_path(
             git_root, package, version)
 
         self.top_levels = None
@@ -120,7 +122,7 @@ class BridgeDetector:
 
     def existing_bridges_path(self):
         """The bridges file to read: the new path, or the old one."""
-        return utils.existing_or_legacy(
+        return paths.existing_or_legacy(
             self.bridges_path, self.legacy_bridges_path,
             f"bridges of {self.package}:{self.version}")
 

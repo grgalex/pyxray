@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 
 from pyxray import utils
+
+from pyxray import paths
 from pyxray.utils import normalize_name, namesnip
 
 
@@ -17,7 +19,7 @@ def normalize_namespace(ns):
 
 
 def find_cg_path(pkg_name, version):
-    git_root = utils.find_git_root()
+    git_root = paths.find_git_root()
     base_dir = os.path.join(git_root, "data", "partial_callgraphs") \
         if git_root else "/pyxray/data/partial_callgraphs"
     if not pkg_name:

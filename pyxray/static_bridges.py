@@ -64,6 +64,7 @@ from collections import Counter, defaultdict
 
 from pyxray import elf as elfmod
 from pyxray import utils
+from pyxray import ghidra
 
 log = logging.getLogger(__name__)
 
@@ -1258,9 +1259,9 @@ class Scan:
         name = self.img.function_at(va)
         if name:
             return name
-        delta = utils.GHIDRA_DEFAULT_IMAGE_BASE \
+        delta = ghidra.DEFAULT_IMAGE_BASE \
             if (self.img.min_load_vaddr() or 0) == 0 else 0
-        return utils.bincg_fun_node_name(va, library_rel, delta)
+        return ghidra.fun_node_name(va, library_rel, delta)
 
     def rows(self, library_rel):
         img = self.img

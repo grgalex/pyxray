@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 
+from pyxray.ghidra import add_fun_suffix
 from pyxray.utils import (
     normalize_name,
     namesnip,
@@ -11,7 +12,6 @@ from pyxray.utils import (
     get_mod_import_name,
     create_dir,
     PyXrayError,
-    bincg_add_fun_suffix,
 )
 
 
@@ -123,7 +123,7 @@ class TestBincgAddFunSuffix:
             path = f.name
 
         try:
-            bincg_add_fun_suffix("mylib/foo.so", path)
+            add_fun_suffix("mylib/foo.so", path)
             with open(path) as f:
                 result = json.load(f)
             assert "mylib_foo.so" in result["nodes"]["1"]["name"]
@@ -143,7 +143,7 @@ class TestBincgAddFunSuffix:
             path = f.name
 
         try:
-            bincg_add_fun_suffix("mylib/foo.so", path)
+            add_fun_suffix("mylib/foo.so", path)
             with open(path) as f:
                 result = json.load(f)
             # Should not double-suffix
