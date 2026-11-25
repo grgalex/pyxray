@@ -1,7 +1,7 @@
 """A package's leaf bridges, from its PyCG graph and its bridges: no gdb.
 
 A package's *bridges* are every Python-to-native bridge its extension
-modules expose: the module walk (`pyxray bridges`, `analyze_separate_so`)
+modules expose: the module walk (`pyxray bridges`, `object_layout`)
 finds them without any call graph, in `data/bridges/<snip>/bridges.json`.
 Its *leaf bridges* are the subset its Python call graph reaches, attached to
 the names it reaches them by: what the stitcher attaches to the graph. This
@@ -48,7 +48,7 @@ import types
 from pyxray import analyze_candidates as ac
 from pyxray import elf
 from pyxray import utils
-from pyxray.analyze_separate_so import chain_attrs, type_name
+from pyxray.object_layout import chain_attrs, type_name
 
 log = logging.getLogger(__name__)
 

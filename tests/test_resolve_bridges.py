@@ -28,7 +28,7 @@ import pytest
 from pyxray import elf
 from pyxray import resolve_bridges as rb
 from pyxray import utils
-from pyxray.analyze_separate_so import chain_attrs
+from pyxray.object_layout import chain_attrs
 from tests.test_elf import TEXT_ADDR, build_elf
 
 REPO = Path(__file__).resolve().parent.parent
@@ -245,7 +245,7 @@ class TestPattern:
     def test_the_walk_keeps_every_attribute_of_a_row(self, tmp_path):
         # decide_bridge keeps one name per address; the bridge it writes
         # carries every attribute the address was reached by
-        from pyxray import analyze_separate_so as A
+        from pyxray import object_layout as A
         an = A.Analyzer(str(tmp_path), str(tmp_path), str(tmp_path / 'm.so'),
                         None, pkg_uuid='pillow___12.2.0')
         an.mod_import_name = 'PIL._imaging'

@@ -560,7 +560,7 @@ class Analyzer():
 
     def extract_cfunc_type_slots(self, obj, pyname):
         """tp_new, tp_init and tp_call of a type: what a call of it runs."""
-        from pyxray.analyze_separate_so import PyTypeObject
+        from pyxray.object_layout import PyTypeObject
         type_struct = PyTypeObject.from_address(id(obj))
         found = False
         for slot in (type_struct.tp_new, type_struct.tp_init, type_struct.tp_call):
@@ -569,7 +569,7 @@ class Analyzer():
         return 0 if found else -1
 
     def extract_cfunc_getsetdescriptor(self, obj, pyname):
-        from pyxray.analyze_separate_so import PyGetSetDescrObject
+        from pyxray.object_layout import PyGetSetDescrObject
         gsd = PyGetSetDescrObject.from_address(id(obj)).d_getset[0]
         found = False
         for slot in (gsd.get, gsd.set) if gsd is not None else ():

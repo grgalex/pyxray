@@ -14,7 +14,7 @@ import struct
 
 from pyxray import utils
 from pyxray import analyze_candidates
-from pyxray import analyze_separate_so
+from pyxray import object_layout
 
 
 def _elf(path, min_vaddr=0):
@@ -120,7 +120,7 @@ class TestWalkAddressMatching:
         maps = utils.ProcessMaps(lines=[
             f"7f5f00000000-7f5f00900000 r-xp 00000000 fe:01 1 {real}\n"])
 
-        a = analyze_separate_so.Analyzer(
+        a = object_layout.Analyzer(
             str(tree / 'cv2'), str(tree), str(link), None,
             pkg_uuid='opencv_python___4.10.0.84')
         target = a.address_target(0x7f5f0052a410, maps)
@@ -136,7 +136,7 @@ class TestWalkAddressMatching:
         maps = utils.ProcessMaps(lines=[
             f"7f5f00000000-7f5f00900000 r-xp 00000000 fe:01 1 {other}\n"])
 
-        a = analyze_separate_so.Analyzer(
+        a = object_layout.Analyzer(
             str(tree / 'cv2'), str(tree), str(link), None,
             pkg_uuid='opencv_python___4.10.0.84')
         assert a.address_target(0x7f5f0052a410, maps) is None
@@ -144,7 +144,7 @@ class TestWalkAddressMatching:
     def test_pkg_uuid_defaults_to_the_sysdir_basename(self, tmp_path):
         d = tmp_path / 'opencv_python___4.10.0.84'
         d.mkdir()
-        a = analyze_separate_so.Analyzer(str(d), str(d), str(d / 'x.so'), None)
+        a = object_layout.Analyzer(str(d), str(d), str(d / 'x.so'), None)
         assert a.pkg_uuid == 'opencv_python___4.10.0.84'
         assert a.package_name == 'opencv_python'
         assert a.package_version == '4.10.0.84'

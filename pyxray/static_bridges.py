@@ -1,6 +1,6 @@
 """Bridges read from the binary: the tables CPython bindings lay out statically.
 
-The module walk (`analyze_separate_so`) loads an
+The module walk (`object_layout`) loads an
 extension module and reads the C pointer out of every callable it reaches.
 This module answers the same question without loading anything: a binding
 that registers a Python-visible callable statically leaves a CPython
@@ -1620,7 +1620,7 @@ def owner_as_walk(owner, binding, walk_owners):
 def union(walk, static, import_names=None):
     """Add the static scan's rows to the walk's result, in place.
 
-    `walk` is a bridges file as `analyze_separate_so` writes it, `static`
+    `walk` is a bridges file as `object_layout` writes it, `static`
     the dict `scan` returns for the same files, `import_names` maps a
     library (as both name it, `<pkg>___<ver>/<rel>`) to the name the walk
     imported it under. One row per (library, function): a function the
@@ -1717,7 +1717,7 @@ def find_modules(path):
     found, seen = [], set()
     # followlinks: a run's analysis tree is a symlink farm (only the
     # directories along a substituted binary's path are real), as
-    # analyze_separate_so.locate_somodules walks it
+    # object_layout.locate_somodules walks it
     for d, dirs, files in os.walk(path, followlinks=True):
         real = os.path.realpath(d)
         if real in seen:

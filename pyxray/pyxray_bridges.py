@@ -163,7 +163,7 @@ class BridgeDetector:
 
         base_d = self._base_dir()
         cmd = [
-            sys.executable, '-m', 'pyxray.analyze_separate_so',
+            sys.executable, '-m', 'pyxray.object_layout',
             '-o', self.bridges_path,
             '-s', base_d,
             '-u', f"{utils.normalize_name(self.package)}___{self.version}",

@@ -130,7 +130,7 @@ def test_a_getset_candidate_yields_its_getter():
 # ---- (c) the walk keeps bridges of the analysed package only
 
 def test_walk_owns_only_the_package_directory_and_the_module(tmp_path):
-    from pyxray.analyze_separate_so import Analyzer
+    from pyxray.object_layout import Analyzer
     pkg = tmp_path / "cryptography"
     (pkg / "hazmat" / "bindings").mkdir(parents=True)
     so = pkg / "hazmat" / "bindings" / "_rust.abi3.so"
@@ -177,7 +177,7 @@ def test_type_scan_visits_a_types_own_descriptors():
     """A static C type that is not a module attribute (pyaudio's
     PaDeviceInfo) is reached through object.__subclasses__(); its getset
     and method descriptors were not, so its 18 properties had no bridge."""
-    from pyxray.analyze_separate_so import Analyzer
+    from pyxray.object_layout import Analyzer
     members = dict((n, m) for m, n in Analyzer._type_members(BaseException, "BaseException"))
     assert isinstance(members["BaseException.args"], types.GetSetDescriptorType)
     assert isinstance(members["BaseException.with_traceback"], types.MethodDescriptorType)
@@ -190,7 +190,7 @@ def test_type_scan_visits_a_types_own_descriptors():
 # ---- the GC peek: the third enumeration, named like the walk
 
 def _gc_analyzer(tmp_path, own="pkg._ext"):
-    from pyxray.analyze_separate_so import Analyzer
+    from pyxray.object_layout import Analyzer
     so = tmp_path / "pkg" / "_ext.so"
     so.parent.mkdir(parents=True, exist_ok=True)
     so.write_bytes(b"")
@@ -259,7 +259,7 @@ def test_gc_peek_is_off_unless_asked_and_runs_after_the_walk_is_posted(
         tmp_path, monkeypatch):
     """A crash in the GC peek must not lose the walk's rows: the worker
     posts them first. Off by default."""
-    from pyxray import analyze_separate_so as A
+    from pyxray import object_layout as A
     import queue as q
     posted, calls = q.Queue(), []
 
@@ -288,7 +288,7 @@ def test_gc_peek_is_off_unless_asked_and_runs_after_the_walk_is_posted(
 
 
 def test_gc_rows_are_counted_and_lose_to_a_walk_name(tmp_path):
-    from pyxray import analyze_separate_so as A
+    from pyxray import object_layout as A
     a, own = _gc_analyzer(tmp_path)
     a._phase = "walk"
     a.decide_bridge("pkg._ext.f", 0x10)
@@ -319,7 +319,7 @@ def test_an_object_claiming_to_be_a_type_is_not_read_as_one(tmp_path,
                                                             monkeypatch):
     """`isinstance(obj, type)` believes `__class__`; reading a PyTypeObject
     out of such an object read garbage slots and crashed Python 3.10."""
-    from pyxray import analyze_separate_so as A
+    from pyxray import object_layout as A
 
     class Liar:
         @property
@@ -370,7 +370,7 @@ def test_gc_names_submodules_and_skips_python_classes(tmp_path, monkeypatch):
 
 def test_gc_peek_defaults_off():
     import inspect
-    from pyxray import analyze_separate_so as A
+    from pyxray import object_layout as A
     assert inspect.signature(A.Analyzer.__init__).parameters["gc_peek"].default is False
     assert inspect.signature(A.analyze_single).parameters["gc_peek"].default is False
 
@@ -378,7 +378,7 @@ def test_gc_peek_defaults_off():
 # ---- loading a submodule: the real parent before a stub
 
 def _loader(tmp_path, monkeypatch, pkg, init, ext):
-    from pyxray.analyze_separate_so import Analyzer
+    from pyxray.object_layout import Analyzer
     site = tmp_path / "site"
     (site / pkg).mkdir(parents=True)
     (site / pkg / "__init__.py").write_text(textwrap.dedent(init))
@@ -459,7 +459,7 @@ def _fake_gdb(stderr_text, returncode):
 
 
 def test_gdb_attach_failure_raises(monkeypatch):
-    from pyxray import analyze_separate_so as A
+    from pyxray import object_layout as A
     from pyxray.utils import PyXrayError
     monkeypatch.setattr(A.subprocess, "run",
                         _fake_gdb("ptrace: Operation not permitted.\n", 1))
@@ -468,7 +468,7 @@ def test_gdb_attach_failure_raises(monkeypatch):
 
 
 def test_gdb_ptrace_message_raises_even_with_exit_zero(monkeypatch):
-    from pyxray import analyze_separate_so as A
+    from pyxray import object_layout as A
     from pyxray.utils import PyXrayError
     monkeypatch.setattr(A.subprocess, "run",
                         _fake_gdb("ptrace: Operation not permitted.\n", 0))
@@ -477,7 +477,7 @@ def test_gdb_ptrace_message_raises_even_with_exit_zero(monkeypatch):
 
 
 def test_gdb_warnings_on_stderr_are_not_failures(monkeypatch):
-    from pyxray import analyze_separate_so as A
+    from pyxray import object_layout as A
     monkeypatch.setattr(A.subprocess, "run",
                         _fake_gdb("warning: Error disabling address space "
                                   "randomization\n", 0))
