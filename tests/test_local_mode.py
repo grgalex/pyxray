@@ -198,9 +198,9 @@ class TestFindAllLibsThroughSymlink:
     every library becomes '../../..' and is never analysed."""
 
     def test_relpaths_have_no_dotdot(self, installer, site_packages):
-        from pyxray.pypi_unistitch import UnifiedStitcher
+        from pyxray.xlcg import XlcgPipeline
         installer.link_local(str(site_packages), "numpy", "2.0.2")
-        st = UnifiedStitcher("numpy:2.0.2", installer.git_root, installer)
+        st = XlcgPipeline("numpy:2.0.2", installer.git_root, installer)
         st.find_all_libs()
         assert st.all_libs, "no libraries discovered"
         assert not any(l.startswith("..") for l in st.all_libs), st.all_libs
@@ -215,14 +215,14 @@ class TestFindAllLibsThroughSymlink:
         (one per package). The libraries behind a symlinked directory were
         not found at all, and a symlinked file was named by its target,
         '../site/...', which no package owns."""
-        from pyxray.pypi_unistitch import UnifiedStitcher
+        from pyxray.xlcg import XlcgPipeline
         farm = tmp_path / "farm"
         farm.mkdir()
         for entry in ("numpy", "numpy.libs", "numpy-2.0.2.dist-info",
                       "_cbor2.cpython-311-x86_64-linux-gnu.so"):
             (farm / entry).symlink_to(site_packages / entry)
         installer.link_local(str(farm), "numpy", "2.0.2")
-        st = UnifiedStitcher("numpy:2.0.2", installer.git_root, installer)
+        st = XlcgPipeline("numpy:2.0.2", installer.git_root, installer)
         st.find_all_libs()
         assert not any(l.startswith("..") for l in st.all_libs), st.all_libs
         assert "numpy.libs/libopenblas.so" in st.all_libs
@@ -298,9 +298,9 @@ class TestGhidraWarmUp:
 
 class TestSystemDepsPersisted:
     def test_save_system_deps(self, installer, site_packages):
-        from pyxray.pypi_unistitch import UnifiedStitcher
+        from pyxray.xlcg import XlcgPipeline
         installer.link_local(str(site_packages), "numpy", "2.0.2")
-        st = UnifiedStitcher("numpy:2.0.2", installer.git_root, installer)
+        st = XlcgPipeline("numpy:2.0.2", installer.git_root, installer)
         st.system_deps = ["/lib/x86_64-linux-gnu/libc.so.6"]
         st.lib2systemdeps = {"/x/a.so": ["/lib/x86_64-linux-gnu/libc.so.6"]}
         st.save_system_deps("/usr/bin/python3")
@@ -741,10 +741,10 @@ def test_no_binary_cmd_build_constraints(tmp_path):
 
 
 def test_bincg_retry_once(tmp_path, site_packages, monkeypatch):
-    from pyxray.pypi_unistitch import UnifiedStitcher
+    from pyxray.xlcg import XlcgPipeline
     inst = PackageInstaller(str(tmp_path / "r"))
     inst.link_local(str(site_packages), "numpy", "2.0.2")
-    st = UnifiedStitcher("numpy:2.0.2", inst.git_root, inst)
+    st = XlcgPipeline("numpy:2.0.2", inst.git_root, inst)
     calls = []
 
     def flaky(lib, path):
@@ -810,10 +810,10 @@ class TestDataLayout:
             == "/g/data/cache/binary_cg/from-system/libc.so.6.abc123.json"
 
     def test_stitcher_artifacts_live_in_the_run_dir(self, tmp_path, site_packages):
-        from pyxray.pypi_unistitch import UnifiedStitcher
+        from pyxray.xlcg import XlcgPipeline
         inst = PackageInstaller(str(tmp_path / "r"), syms_from_source=True)
         inst.link_local(str(site_packages), "numpy", "2.0.2")
-        st = UnifiedStitcher("numpy:2.0.2", inst.git_root, inst)
+        st = XlcgPipeline("numpy:2.0.2", inst.git_root, inst)
         rd = inst.run_dir("numpy", "2.0.2")
         for p in (st.unified_cg_path, st.deps_path, st.augstitched_cg_path,
                   st.tl2pkg_path, st.analysis_tree,
@@ -828,10 +828,10 @@ class TestAnalysisTree:
     Ghidra disassembles."""
 
     def _stitcher(self, tmp_path, site_packages, syms, monkeypatch):
-        from pyxray.pypi_unistitch import UnifiedStitcher
+        from pyxray.xlcg import XlcgPipeline
         inst = PackageInstaller(str(tmp_path / "r"), syms_from_source=syms)
         inst.link_local(str(site_packages), "numpy", "2.0.2")
-        st = UnifiedStitcher("numpy:2.0.2", inst.git_root, inst)
+        st = XlcgPipeline("numpy:2.0.2", inst.git_root, inst)
         st.find_all_libs()
         st.first_comp2pkg = {"numpy": "numpy:2.0.2", "numpy.libs": "numpy:2.0.2",
                              "cbor2": "cbor2:5.4.5",
@@ -987,14 +987,14 @@ def test_dependency_files_live_in_the_run_dir(tmp_path, site_packages, monkeypat
     """Regression: the stitcher reads deps from the run dir, so whoever
     writes them must use the same path. A mismatch fails the whole scan
     one stage after PyCG, an hour in."""
-    from pyxray.pypi_unistitch import UnifiedStitcher
+    from pyxray.xlcg import XlcgPipeline
     inst = PackageInstaller(str(tmp_path / "r"), syms_from_source=True)
     inst.link_local(str(site_packages), "numpy", "2.0.2")
     fake = json.dumps([{"package": {"package_name": "six", "installed_version": "1.17.0"},
                         "dependencies": []}])
     monkeypatch.setattr(utils, "run_cmd_checked", lambda *a, **k: (fake, ""))
     inst.resolve_deps("numpy", "2.0.2")
-    st = UnifiedStitcher("numpy:2.0.2", inst.git_root, inst)
+    st = XlcgPipeline("numpy:2.0.2", inst.git_root, inst)
     assert os.path.exists(st.deps_path), st.deps_path
     st.load_dependencies()
     assert st.deps == ["six:1.17.0"]

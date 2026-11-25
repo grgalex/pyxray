@@ -374,7 +374,7 @@ def _do_xlcg_single(pkg_spec, git_root, always, binary_always, jobs=1,
     """Run full XLCG pipeline for a single package."""
     from pyxray.resolve_deps import DependencyResolver
     from pyxray.produce_partial_cg import PartialCallgraphGenerator
-    from pyxray.pypi_unistitch import UnifiedStitcher
+    from pyxray.xlcg import XlcgPipeline
     from pyxray.reachability import ReachabilityAnalyzer
 
     name, version = pkg_spec.split(':', 1)
@@ -458,7 +458,7 @@ def _do_xlcg_single(pkg_spec, git_root, always, binary_always, jobs=1,
 
     # Stage 3: Unified stitching (leaf bridges + stitch + Ghidra binary CG + unify)
     with utils.StageTimer(f"[3/5] Stitching + binary CG ({name}:{version})"):
-        stitcher = UnifiedStitcher(
+        stitcher = XlcgPipeline(
             pkg_spec, git_root, inst, binary_always,
             bridges_from=bridges_from, static_scan=static_scan)
         stitcher.process()

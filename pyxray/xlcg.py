@@ -30,7 +30,7 @@ _MADE_BY_ALIASES = {'resolver': 'bridges', 'candidates': 'leaf-bridges'}
 
 
 
-class UnifiedStitcher:
+class XlcgPipeline:
     def __init__(self, package, git_root, installer, binary_always=False,
                  bridges_from=DEFAULT_BRIDGES_FROM, static_scan=True):
         self.package = package
@@ -805,5 +805,5 @@ class UnifiedStitcher:
 
 def do_single(pkg_spec, git_root, installer, binary_always=False):
     log.info(f"Processing: {pkg_spec}")
-    UnifiedStitcher(
+    XlcgPipeline(
         pkg_spec, git_root, installer, binary_always).process()

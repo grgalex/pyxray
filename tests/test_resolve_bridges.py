@@ -517,13 +517,13 @@ class TestBridgesFromFlag:
     def test_defaults_down_the_call_chain(self):
         import inspect
         from pyxray.cli import _do_xlcg_single
-        from pyxray.pypi_unistitch import UnifiedStitcher
-        for f in (_do_xlcg_single, UnifiedStitcher.__init__):
+        from pyxray.xlcg import XlcgPipeline
+        for f in (_do_xlcg_single, XlcgPipeline.__init__):
             assert inspect.signature(f).parameters[
                 'bridges_from'].default == 'bridges'
 
     def _stitcher(self, tmp_path, bridges_from):
-        from pyxray.pypi_unistitch import UnifiedStitcher
+        from pyxray.xlcg import XlcgPipeline
 
         class Inst:
             always = False
@@ -532,7 +532,7 @@ class TestBridgesFromFlag:
             def full_dir(self, name, version):
                 return str(tmp_path / 'install')
 
-        s = object.__new__(UnifiedStitcher)
+        s = object.__new__(XlcgPipeline)
         s.package, s.name, s.version = 'pillow:12.2.0', 'pillow', '12.2.0'
         s.deps = ['olefile:0.47']
         s.installer = Inst()

@@ -589,7 +589,7 @@ class Resolver(ac.Analyzer):
     def write(self):
         result = {'bridges_from': 'bridges',
                   'bridges_file': self.bridges_file,
-                  # what this run asked for (pypi_unistitch reuses a
+                  # what this run asked for (xlcg reuses a
                   # leaf-bridges file only for a run asking the same), and
                   # how many static rows the table holds, used or not
                   'static_scan': self.static_scan,

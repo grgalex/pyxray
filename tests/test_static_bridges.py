@@ -705,10 +705,10 @@ class TestDetectorStaticScan:
 class TestStitcherStaticScan:
     def _stitcher(self, tmp_path, static_scan):
         from pyxray.installer import PackageInstaller
-        from pyxray.pypi_unistitch import UnifiedStitcher
+        from pyxray.xlcg import XlcgPipeline
         inst = PackageInstaller(str(tmp_path / 'g'))
         inst.always = False
-        s = UnifiedStitcher.__new__(UnifiedStitcher)
+        s = XlcgPipeline.__new__(XlcgPipeline)
         s.installer = inst
         s.git_root = inst.git_root
         s.bridges_from = 'bridges'
@@ -882,10 +882,10 @@ def test_default_of_every_constructor_is_the_scan():
     heard of the flag (the eval runners) gets the union."""
     import inspect
     from pyxray.pyxray_bridges import BridgeDetector
-    from pyxray.pypi_unistitch import UnifiedStitcher
+    from pyxray.xlcg import XlcgPipeline
     from pyxray.bridge_reach import BridgeReachAnalyzer
     from pyxray.resolve_bridges import Resolver
-    for cls in (BridgeDetector, UnifiedStitcher, BridgeReachAnalyzer,
+    for cls in (BridgeDetector, XlcgPipeline, BridgeReachAnalyzer,
                 Resolver):
         default = inspect.signature(cls.__init__).parameters[
             'static_scan'].default

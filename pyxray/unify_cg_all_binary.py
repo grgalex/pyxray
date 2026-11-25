@@ -94,7 +94,7 @@ class Unifier():
         return ret
 
     def map_libs_to_packages(self):
-        # 1. Merge external lib2pkg (from UnifiedStitcher's first_comp2pkg)
+        # 1. Merge external lib2pkg (from XlcgPipeline's first_comp2pkg)
         #    Format: lib_relpath -> "pkg:ver"; we normalize to just pkg name
         for lib_path, pkg_spec in self.external_lib2pkg.items():
             pkg_name = pkg_spec.split(':')[0].lower().replace('-', '_')
