@@ -373,7 +373,7 @@ def _do_xlcg_single(pkg_spec, git_root, always, binary_always, jobs=1,
                      bridges_from='bridges', static_scan=True):
     """Run full XLCG pipeline for a single package."""
     from pyxray.resolve_deps import DependencyResolver
-    from pyxray.produce_partial_cg import PartialCallgraphGenerator
+    from pyxray.python_cg import PyCGRunner
     from pyxray.xlcg import XlcgPipeline
     from pyxray.reachability import ReachabilityAnalyzer
 
@@ -423,13 +423,13 @@ def _do_xlcg_single(pkg_spec, git_root, always, binary_always, jobs=1,
     # Stage 2: Python call graphs (PyCG)
     with utils.StageTimer(f"[2/5] Generating Python call graphs ({1+len(deps)} packages)"):
         # Main package first (is_app=True, unbounded iteration)
-        PartialCallgraphGenerator(
+        PyCGRunner(
             pkg_spec, True, git_root, inst
         ).process()
 
         # Dependencies in parallel (is_app=False, single-pass)
         def _do_pycg(dep):
-            PartialCallgraphGenerator(
+            PyCGRunner(
                 dep, False, git_root, inst
             ).process()
 

@@ -359,10 +359,10 @@ class TestAppDir:
             "apiserver", "coreapp", "helpers"]
 
     def test_partial_cg_generator_sees_all_packages(self, installer, site_packages, app_dir):
-        from pyxray.produce_partial_cg import PartialCallgraphGenerator
+        from pyxray.python_cg import PyCGRunner
         installer.link_local(str(site_packages), "coreapp", "3f9c2d1",
                              app_dir=str(app_dir))
-        gen = PartialCallgraphGenerator("coreapp:3f9c2d1", True,
+        gen = PyCGRunner("coreapp:3f9c2d1", True,
                                         installer.git_root, installer)
         dirs = gen.find_toplevel_dirs()
         assert [os.path.basename(d) for d in dirs] == ["apiserver", "coreapp", "helpers", "manage.py"]
@@ -386,13 +386,13 @@ class TestAppDir:
         from its compiled module).
         """
         from pathlib import Path
-        from pyxray.produce_partial_cg import PartialCallgraphGenerator
+        from pyxray.python_cg import PyCGRunner
         pkg = tmp_path / "pkg"
         (pkg / "sub").mkdir(parents=True)
         for name in ("__init__.py", "b.py", "a.py", "sub/__init__.py",
                      "sub/z.py", "sub/c.py"):
             (pkg / name).write_text("")
-        gen = PartialCallgraphGenerator("pkg:1", False, installer.git_root,
+        gen = PyCGRunner("pkg:1", False, installer.git_root,
                                         installer)
 
         real_glob = Path.glob
@@ -416,7 +416,7 @@ class TestAppDir:
         scan would say a word.
         """
         import logging
-        from pyxray.produce_partial_cg import PartialCallgraphGenerator
+        from pyxray.python_cg import PyCGRunner
 
         root = tmp_path / "pkgroot"
         (root / "pkg").mkdir(parents=True)
@@ -428,7 +428,7 @@ class TestAppDir:
         # a module that really defines nothing must not be reported
         (root / "pkg" / "empty.py").write_text("VERSION = '1'\n")
 
-        gen = PartialCallgraphGenerator("pkg:1.0", False,
+        gen = PyCGRunner("pkg:1.0", False,
                                         installer.git_root, installer)
         os.makedirs(gen.partial_cg_dir, exist_ok=True)
         with open(gen.partial_cg_path, "w") as f:
@@ -442,7 +442,7 @@ class TestAppDir:
             }}}, f)
 
         with caplog.at_level(logging.WARNING,
-                             logger="pyxray.produce_partial_cg"):
+                             logger="pyxray.python_cg"):
             dropped = gen.check_module_coverage(root)
 
         assert dropped == [("/pkg.broke/", 3)]
@@ -651,11 +651,11 @@ class TestSymsFromSource:
 
 
 def test_app_max_iter_passthrough(tmp_path, site_packages):
-    from pyxray.produce_partial_cg import PartialCallgraphGenerator
+    from pyxray.python_cg import PyCGRunner
     inst = PackageInstaller(str(tmp_path / "r"))
     assert inst.app_max_iter == 1
     inst.app_max_iter = 3
-    gen = PartialCallgraphGenerator("numpy:2.0.2", True, inst.git_root, inst)
+    gen = PyCGRunner("numpy:2.0.2", True, inst.git_root, inst)
     assert str(getattr(gen.installer, 'app_max_iter')) == "3"
 
 
@@ -677,11 +677,11 @@ class _FakePyCG:
 
 def _run_pycg(tmp_path, site_packages, monkeypatch, budget, body):
     """Run generate_callgraph against a fake PyCG and return (argv, gen)."""
-    from pyxray import produce_partial_cg as ppcg
+    from pyxray import python_cg as ppcg
     inst = PackageInstaller(str(tmp_path / "r"))
     inst.link_local(str(site_packages), "numpy", "2.0.2")
     inst.pycg_time_budget = budget
-    gen = ppcg.PartialCallgraphGenerator("numpy:2.0.2", False,
+    gen = ppcg.PyCGRunner("numpy:2.0.2", False,
                                          inst.git_root, inst)
     gen.top_level_dirs = gen.find_toplevel_dirs()
     gen.top_level_dir = gen.top_level_dirs[0]

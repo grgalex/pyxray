@@ -12,7 +12,7 @@ from pyxray.installer import PackageInstaller
 log = logging.getLogger(__name__)
 
 
-class PartialCallgraphGenerator:
+class PyCGRunner:
     def __init__(self, package, is_app, git_root, installer):
         self.package = package
         self.is_app = is_app
@@ -252,6 +252,6 @@ class PartialCallgraphGenerator:
 
 
 def do_single(package, git_root, installer, is_app=False):
-    PartialCallgraphGenerator(
+    PyCGRunner(
         package, is_app, git_root, installer
     ).process()

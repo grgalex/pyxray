@@ -312,7 +312,7 @@ The pipeline runs sequentially; each stage caches output under `data/`:
 ```
 Input (package:version)
   -> resolve_deps          -> runs/<snip>/<label>/dependencies/
-  -> produce_partial_cg    -> data/partial_callgraphs/     (PyCG static analysis)
+  -> python_cg             -> data/partial_callgraphs/     (PyCG static analysis)
   -> bridges               -> data/bridges/                (a package's bridges: object layout
                                                             analysis + static ELF scan)
   -> resolve_bridges       -> runs/<snip>/<label>/leaf_bridges/  (leaf bridges)
