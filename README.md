@@ -16,6 +16,13 @@
 > 2. **Programmatically loaded libraries**: calls through `ctypes`, `cffi`
 >    and `numpy.ctypeslib` handles (`CDLL('libfoo.so').bar()`) become
 >    bridges to the library's functions.
+> 3. **Type-hierarchy scan**: the object-layout analysis enumerates every
+>    C type the interpreter holds, through `object.__subclasses__()`, and
+>    reads each type's own methods and getters. A type a module creates
+>    but never exports, such as Pillow's `ImagingCore`, gives up its
+>    methods, which no attribute lookup from the module reaches. On
+>    Pillow 10.0.1 that is 109 of the 240 bridges the object layout
+>    yields.
 >
 > PyXray is under active development.
 
