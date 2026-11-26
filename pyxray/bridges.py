@@ -16,7 +16,7 @@ log = logging.getLogger(__name__)
 
 class BridgeDetector:
     def __init__(self, package, version, git_root, installer,
-                 analysis_tree=None, static_scan=True):
+                 analysis_tree=None, static_scan=True, gc_heap=True):
         self.package = package
         self.version = version
         self.git_root = git_root
@@ -25,6 +25,11 @@ class BridgeDetector:
         # what the walk did not reach (static_bridges.union). The default;
         # --no-static-scan keeps the walk's rows alone.
         self.static_scan = static_scan
+        # Also enumerate every object the garbage collector tracks after
+        # each module's walk (object_layout's GC heap scan). The default;
+        # --no-gc-heap skips it, and the readers of the file then leave
+        # out the rows only it found (`gc: true`).
+        self.gc_heap = gc_heap
         # The run's analysis tree, when one is known: the exact binaries the
         # run's binary call graphs describe. Detecting bridges anywhere else
         # means resolving addresses and symbols in one build and looking them
@@ -131,10 +136,15 @@ class BridgeDetector:
         existing = self.existing_bridges_path()
         if os.path.exists(existing) and not self.installer.always \
                 and not force:
-            log.info(f"Bridges file already exists at {existing} — skipping")
-            if self.static_scan:
-                self.add_static_scan(only_if_missing=True)
-            return
+            if self.gc_heap and not made_with_gc_heap(existing):
+                log.info(f"Bridges file at {existing} was made without the "
+                         f"GC heap scan — walking again")
+            else:
+                log.info(f"Bridges file already exists at {existing} — "
+                         f"skipping")
+                if self.static_scan:
+                    self.add_static_scan(only_if_missing=True)
+                return
 
         utils.create_dir(self.bridges_dir)
 
@@ -154,6 +164,7 @@ class BridgeDetector:
                 "jump_libs": [],
                 "lib_shas": {},
                 "bridges": [],
+                "gc_heap": self.gc_heap,
             }
             if self.static_scan:
                 empty['static'] = {'added': 0, 'agreed': 0, 'complete': True,
@@ -171,6 +182,8 @@ class BridgeDetector:
             '-u', f"{utils.normalize_name(self.package)}___{self.version}",
             '-l', 'debug'
         ]
+        if not self.gc_heap:
+            cmd.append('--no-gc-heap')
 
         if self.top_levels is not None:
             cmd.append('-p')
@@ -296,9 +309,25 @@ class BridgeDetector:
             self.generate_bridges(force=force)
 
 
+def made_with_gc_heap(path):
+    """True when the bridges file at `path` says its walk ran the GC heap
+    scan, or lists no extension module at all (a pure-Python package: the
+    scan has nothing to add). A file written before the scan was
+    recorded, or with --no-gc-heap, says nothing or False: a run wanting
+    the scan's rows walks it again."""
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not data.get('modules') and not data.get('lib_shas'):
+        return True
+    return bool(data.get('gc_heap'))
+
+
 def do_single(pkg_spec, git_root, installer, analysis_tree=None,
-              static_scan=True):
+              static_scan=True, gc_heap=True):
     name, version = utils.pkg_name_to_tuple(pkg_spec)
     BridgeDetector(name, version, git_root, installer,
                    analysis_tree=analysis_tree,
-                   static_scan=static_scan).process()
+                   static_scan=static_scan, gc_heap=gc_heap).process()

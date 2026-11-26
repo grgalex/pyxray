@@ -131,7 +131,7 @@ def name_address(addr, maps, index, sysdir, toolchain=None):
 # The package's bridges, as the table of `<M>**.z`
 # ---------------------------------------------------------------------------
 
-def load_rows(bridges_file, static_rows=False):
+def load_rows(bridges_file, static_rows=False, gc_rows=True):
     """The rows of a package's bridges file (the module walk's output),
     with the library made tree-relative (the walk prefixes `<pkg>___<ver>/`).
 
@@ -139,7 +139,8 @@ def load_rows(bridges_file, static_rows=False):
     attribute of its one representative name only. Rows the static scan
     added (`static: true`) count unless the run opted out: the file is
     shared between runs, and a run with --no-static-scan resolves against
-    the walk's rows alone."""
+    the walk's rows alone. Likewise the rows only the GC heap scan found
+    (`gc: true`) and --no-gc-heap."""
     with open(bridges_file) as f:
         data = json.load(f)
     rows = []
@@ -147,6 +148,8 @@ def load_rows(bridges_file, static_rows=False):
         if b.get('pyname') == '___IMPORT___':
             continue
         if b.get('static') and not static_rows:
+            continue
+        if b.get('gc') and not gc_rows:
             continue
         lib = b.get('library', '')
         rel = lib.split('/', 1)[1] if '/' in lib else lib
@@ -282,11 +285,14 @@ class Resolver(ac.Analyzer):
     (pyname, address) pairs through `decide_bridge`."""
 
     def __init__(self, cg_path, sysdir_path, output_file, package,
-                 bridges_file=None, extra_paths=(), static_scan=True):
+                 bridges_file=None, extra_paths=(), static_scan=True,
+                 gc_heap=True):
         # not super().__init__: there is no candidates file
         self.extra_paths = list(extra_paths)
-        # the table's static rows count too, unless --no-static-scan
+        # the table's static rows count too, unless --no-static-scan; the
+        # rows only the GC heap scan found, unless --no-gc-heap
         self.static_scan = static_scan
+        self.gc_heap = gc_heap
         with open(cg_path) as f:
             self.cg = json.load(f)
         self.package = package
@@ -486,7 +492,8 @@ class Resolver(ac.Analyzer):
             self._rows = []
             if self.bridges_file and os.path.exists(self.bridges_file):
                 self._rows = load_rows(self.bridges_file,
-                                       static_rows=self.static_scan)
+                                       static_rows=self.static_scan,
+                                       gc_rows=self.gc_heap)
             else:
                 log.warning(f"No bridges file ({self.bridges_file}): method "
                             f"chains stay unresolved")
@@ -594,6 +601,7 @@ class Resolver(ac.Analyzer):
                   # leaf-bridges file only for a run asking the same), and
                   # how many static rows the table holds, used or not
                   'static_scan': self.static_scan,
+                  'gc_heap': self.gc_heap,
                   'static_rows_in_table': self._static_rows_in_table(),
                   'count_internal': None, 'count_external': None,
                   'jump_libs': sorted(self.jump_libs),
@@ -620,10 +628,10 @@ class Resolver(ac.Analyzer):
 
 
 def resolve(cg_path, sysdir, output_file, package, bridges_file=None,
-            extra_paths=(), static_scan=True):
+            extra_paths=(), static_scan=True, gc_heap=True):
     return Resolver(cg_path, sysdir, output_file, package,
                     bridges_file=bridges_file, extra_paths=extra_paths,
-                    static_scan=static_scan).process()
+                    static_scan=static_scan, gc_heap=gc_heap).process()
 
 
 # ---------------------------------------------------------------------------
@@ -648,6 +656,10 @@ def parse_args(argv=None):
                    help="match method chains against the rows the static "
                         "scan added to the bridges file too (the default; "
                         "--no-static-scan reads the walk's rows alone)")
+    p.add_argument('--gc-heap', action=argparse.BooleanOptionalAction,
+                   default=True,
+                   help="match against the rows only the GC heap scan found "
+                        "too (the default; --no-gc-heap leaves them out)")
     p.add_argument('-l', '--log', default='info')
     return p.parse_args(argv)
 
@@ -657,7 +669,7 @@ def main(argv=None):
     utils.setup_logging(args.log)
     resolve(args.input, args.sysdir, args.output, args.package,
             bridges_file=args.bridges_file, extra_paths=args.extra_path,
-            static_scan=args.static_scan)
+            static_scan=args.static_scan, gc_heap=args.gc_heap)
 
 
 if __name__ == '__main__':

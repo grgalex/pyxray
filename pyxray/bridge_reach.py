@@ -39,7 +39,7 @@ from pyxray import paths
 from pyxray import ghidra
 from pyxray import native_link
 from pyxray.utils import PyXrayError, namesnip
-from pyxray.bridges import BridgeDetector
+from pyxray.bridges import BridgeDetector, made_with_gc_heap
 
 log = logging.getLogger(__name__)
 
@@ -47,7 +47,7 @@ log = logging.getLogger(__name__)
 class BridgeReachAnalyzer:
     def __init__(self, name, version, git_root, installer,
                  binary_always=False, jobs=1, analysis_of=None,
-                 static_scan=True):
+                 static_scan=True, gc_heap=True):
         self.name = name
         self.version = version
         self.git_root = git_root
@@ -57,6 +57,9 @@ class BridgeReachAnalyzer:
         # Entry points include the rows the static scan added to the
         # package's bridges; --no-static-scan leaves them out
         self.static_scan = static_scan
+        # and the rows only the GC heap scan found; --no-gc-heap skips the
+        # scan and leaves them out
+        self.gc_heap = gc_heap
         self.snip = namesnip(name, version)
 
         # The package's bridges (shared with 'pyxray bridges' and xlcg)
@@ -118,7 +121,8 @@ class BridgeReachAnalyzer:
     def detect_bridges(self):
         """Run bridge detection if the package has no bridges file."""
         path = self.existing_bridges_path()
-        if os.path.exists(path) and not self.installer.always:
+        if os.path.exists(path) and not self.installer.always \
+                and (made_with_gc_heap(path) or not self.gc_heap):
             log.info(f"Bridges exist at {path} -- reusing")
             if self.static_scan:
                 BridgeDetector(self.name, self.version, self.git_root,
@@ -126,10 +130,13 @@ class BridgeReachAnalyzer:
                                analysis_tree=self.analysis_tree,
                                static_scan=True).ensure_static_scan()
             return
+        # no file, or one made without the GC heap scan this run wants:
+        # the detector walks again
         detector = BridgeDetector(self.name, self.version, self.git_root,
                                   self.installer,
                                   analysis_tree=self.analysis_tree,
-                                  static_scan=self.static_scan)
+                                  static_scan=self.static_scan,
+                                  gc_heap=self.gc_heap)
         detector.process()
 
     def existing_bridges_path(self):
@@ -152,13 +159,15 @@ class BridgeReachAnalyzer:
             data = json.load(f)
         rows = data.get('bridges', [])
         static_scan = getattr(self, 'static_scan', False)
+        gc_heap = getattr(self, 'gc_heap', False)
         self.bridges = [b for b in rows
-                        if static_scan or not b.get('static')]
+                        if (static_scan or not b.get('static'))
+                        and (gc_heap or not b.get('gc'))]
         self.bridge_lib_shas = data.get('lib_shas', {}) or {}
         left_out = len(rows) - len(self.bridges)
         log.info(f"Loaded {len(self.bridges)} bridges"
-                 + (f" ({left_out} static-scan rows left out: "
-                    f"--no-static-scan)" if left_out else ''))
+                 + (f" ({left_out} rows left out: --no-static-scan, "
+                    f"--no-gc-heap)" if left_out else ''))
 
     # ------------------------------------------------------------------
     # Stage 3: Library discovery
@@ -606,6 +615,7 @@ class BridgeReachAnalyzer:
         result = {
             'package': f"{self.name}:{self.version}",
             'static_scan': getattr(self, 'static_scan', False),
+            'gc_heap': getattr(self, 'gc_heap', False),
             'bridge_count': len(self.bridges),
             'reachable_node_count': len(out_nodes),
             'reachable_edge_count': len(out_edges),
@@ -631,13 +641,15 @@ class BridgeReachAnalyzer:
 
     def _output_current(self):
         """An existing output this run may reuse: made with the same
-        bridge set (with or without the static scan's rows)."""
+        bridge set (with or without the static scan's rows, with or
+        without the GC heap scan's)."""
         try:
             with open(self.output_path) as f:
                 made = json.load(f)
         except (OSError, ValueError):
             return False
-        return bool(made.get('static_scan')) == getattr(self, 'static_scan', False)
+        return bool(made.get('static_scan')) == getattr(self, 'static_scan', False) \
+            and bool(made.get('gc_heap')) == getattr(self, 'gc_heap', False)
 
     def process(self):
         """Run the full bridge reachability pipeline."""
@@ -648,8 +660,8 @@ class BridgeReachAnalyzer:
                     f"{self.output_path} -- skipping")
                 return
             log.info(f"Bridge reachability at {self.output_path} was made "
-                     f"{'without' if getattr(self, 'static_scan', False) else 'with'} "
-                     f"the static scan's rows -- redoing")
+                     f"from another bridge set (static scan or GC heap "
+                     f"scan rows in or out) -- redoing")
 
         log.info(f"=== Bridge reachability: {self.name}:{self.version} ===")
 
@@ -667,6 +679,7 @@ class BridgeReachAnalyzer:
                 json.dump({
                     'package': f"{self.name}:{self.version}",
                     'static_scan': getattr(self, 'static_scan', False),
+                    'gc_heap': getattr(self, 'gc_heap', False),
                     'bridge_count': 0,
                     'reachable_node_count': 0,
                     'reachable_edge_count': 0,

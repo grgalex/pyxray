@@ -4,11 +4,13 @@ All Docker-free: the ctypes views of CPython objects work on any interpreter,
 the filters are pure functions of paths.
 """
 import ctypes
+import json
 import os
 import subprocess
 import sys
 import textwrap
 import types
+from pathlib import Path
 
 import pytest
 
@@ -187,7 +189,7 @@ def test_type_scan_visits_a_types_own_descriptors():
     assert Analyzer._type_members(int, "int")  # has its own methods
 
 
-# ---- the GC peek: the third enumeration, named like the walk
+# ---- the GC heap scan: the third enumeration, named like the walk
 
 def _gc_analyzer(tmp_path, own="pkg._ext"):
     from pyxray.object_layout import Analyzer
@@ -199,7 +201,7 @@ def _gc_analyzer(tmp_path, own="pkg._ext"):
 
 
 def test_gc_names_objects_by_introspection(tmp_path):
-    """A row found by the GC peek must carry the name the walk or PyCG
+    """A row found by the GC heap scan must carry the name the walk or PyCG
     gives the same object, or it can never be joined (it used to be
     `PEEK_GC_<i>`)."""
     import math
@@ -228,7 +230,7 @@ def test_gc_names_objects_by_introspection(tmp_path):
     assert n(Nameless()) is None
 
 
-def test_gc_peek_examines_every_live_object_once(tmp_path, monkeypatch):
+def test_gc_heap_scan_examines_every_live_object_once(tmp_path, monkeypatch):
     """No dedup against the earlier passes by id: an id the walk recorded
     may since belong to another object (a temporary bound method freed and
     its address reused by a live one). The address dedup in decide_bridge
@@ -255,10 +257,10 @@ def test_gc_peek_examines_every_live_object_once(tmp_path, monkeypatch):
     del keep
 
 
-def test_gc_peek_is_off_unless_asked_and_runs_after_the_walk_is_posted(
+def test_gc_heap_scan_is_on_by_default_and_runs_after_the_walk_is_posted(
         tmp_path, monkeypatch):
-    """A crash in the GC peek must not lose the walk's rows: the worker
-    posts them first. Off by default."""
+    """A crash in the GC heap scan must not lose the walk's rows: the
+    worker posts them first. On by default; `gc_heap=False` skips it."""
     from pyxray import object_layout as A
     import queue as q
     posted, calls = q.Queue(), []
@@ -266,8 +268,8 @@ def test_gc_peek_is_off_unless_asked_and_runs_after_the_walk_is_posted(
     class Fake:
         is_native_extension = True
 
-        def __init__(self, *a, gc_peek=False, **k):
-            calls.append(("init", gc_peek))
+        def __init__(self, *a, gc_heap=True, **k):
+            calls.append(("init", gc_heap))
 
         def analyze(self):
             calls.append("walk")
@@ -278,13 +280,14 @@ def test_gc_peek_is_off_unless_asked_and_runs_after_the_walk_is_posted(
             raise RuntimeError("crashed reading a pointer")
     monkeypatch.setattr(A, "Analyzer", Fake)
     A.analyze_single("p", "s", "m.so", None, posted)
-    assert calls == [("init", False), "walk"] and posted.get_nowait() == {"walk": 1}
-    assert posted.empty()
-    calls.clear()
-    A.analyze_single("p", "s", "m.so", None, posted, gc_peek=True)
     assert calls == [("init", True), "walk", "gc"]
     assert posted.get_nowait() == {"walk": 1}
     assert posted.get_nowait() == {"gc_pass": None}
+    calls.clear()
+    A.analyze_single("p", "s", "m.so", None, posted, gc_heap=False)
+    assert calls == [("init", False), "walk"]
+    assert posted.get_nowait() == {"walk": 1}
+    assert posted.empty()
 
 
 def test_gc_rows_are_counted_and_lose_to_a_walk_name(tmp_path):
@@ -337,7 +340,7 @@ def test_an_object_claiming_to_be_a_type_is_not_read_as_one(tmp_path,
     assert a._gc_examines(liar) is Liar
 
 
-def test_gc_peek_skips_another_modules_objects(tmp_path):
+def test_gc_heap_scan_skips_another_modules_objects(tmp_path):
     import json as json_mod
     a, own = _gc_analyzer(tmp_path)
     a.mod_import_name = own
@@ -368,11 +371,179 @@ def test_gc_names_submodules_and_skips_python_classes(tmp_path, monkeypatch):
     assert not a._python_class(type("T", (), {"__module__": "_ext"}))
 
 
-def test_gc_peek_defaults_off():
+def test_gc_heap_scan_defaults_on(monkeypatch):
     import inspect
     from pyxray import object_layout as A
-    assert inspect.signature(A.Analyzer.__init__).parameters["gc_peek"].default is False
-    assert inspect.signature(A.analyze_single).parameters["gc_peek"].default is False
+    assert inspect.signature(A.Analyzer.__init__).parameters["gc_heap"].default is True
+    assert inspect.signature(A.analyze_single).parameters["gc_heap"].default is True
+    monkeypatch.setattr(sys, "argv", ["object_layout", "-p", "d"])
+    assert A.parse_args().gc_heap is True
+    monkeypatch.setattr(sys, "argv", ["object_layout", "-p", "d", "--no-gc-heap"])
+    assert A.parse_args().gc_heap is False
+
+
+# ---- the GC heap scan through bridges, xlcg, bridge-reach and the resolver
+
+def _detector(tmp_path, monkeypatch, **kw):
+    from pyxray import utils
+    from pyxray.installer import PackageInstaller
+    from pyxray.bridges import BridgeDetector
+    inst = PackageInstaller(str(tmp_path / "r"))
+    inst.always = False
+    d = BridgeDetector("pkg", "1", inst.git_root, inst, static_scan=False,
+                       **kw)
+    d.top_levels = [str(tmp_path / "tree" / "pkg")]
+    d.naked = None
+    monkeypatch.setattr(d, "_base_dir", lambda: str(tmp_path / "tree"))
+    os.makedirs(d.bridges_dir, exist_ok=True)
+    cmds = []
+    monkeypatch.setattr(utils, "run_cmd_checked",
+                        lambda cmd, timeout=None: cmds.append(cmd))
+    return d, cmds
+
+
+def test_detector_runs_the_gc_heap_scan_unless_told_not_to(tmp_path,
+                                                           monkeypatch):
+    d, cmds = _detector(tmp_path, monkeypatch)
+    d.generate_bridges()
+    assert "--no-gc-heap" not in cmds[0]
+    d, cmds = _detector(tmp_path, monkeypatch, gc_heap=False)
+    d.generate_bridges()
+    assert "--no-gc-heap" in cmds[0]
+
+
+def test_a_bridges_file_made_without_the_scan_is_walked_again(tmp_path,
+                                                              monkeypatch):
+    """A file written before the scan was recorded, or with --no-gc-heap,
+    says nothing or False: a run wanting the scan's rows walks again. A
+    run with --no-gc-heap reuses either, and so does any run when the
+    package has no extension module (six: the walk of a pure-Python
+    package under an analysis tree fails, and used to fail on every
+    run)."""
+    from pyxray.bridges import made_with_gc_heap
+    assert not made_with_gc_heap(str(tmp_path / "none.json"))
+    d, cmds = _detector(tmp_path, monkeypatch)
+    Path(d.bridges_path).write_text(json.dumps({"bridges": []}))
+    assert made_with_gc_heap(d.bridges_path)        # no module: complete
+    d.generate_bridges()
+    assert cmds == []
+    Path(d.bridges_path).write_text(json.dumps({
+        "bridges": [], "modules": [{"path": "pkg/_m.so"}],
+        "lib_shas": {"pkg___1/pkg/_m.so": "0" * 64}}))
+    assert not made_with_gc_heap(d.bridges_path)
+    d.generate_bridges()
+    assert len(cmds) == 1
+    Path(d.bridges_path).write_text(json.dumps({
+        "bridges": [], "lib_shas": {"pkg___1/pkg/_m.so": "0" * 64},
+        "gc_heap": True}))
+    assert made_with_gc_heap(d.bridges_path)
+    d.generate_bridges()
+    assert len(cmds) == 1
+    d, cmds = _detector(tmp_path, monkeypatch, gc_heap=False)
+    Path(d.bridges_path).write_text(json.dumps({
+        "bridges": [], "lib_shas": {"pkg___1/pkg/_m.so": "0" * 64}}))
+    d.generate_bridges()
+    assert cmds == []
+
+
+def test_resolver_leaves_the_gc_rows_out_with_no_gc_heap(tmp_path):
+    from pyxray.resolve_bridges import load_rows
+    f = tmp_path / "bridges.json"
+    f.write_text(json.dumps({"bridges": [
+        {"pyname": "pkg._m.f", "cfunc": "f", "library": "pkg___1/pkg/_m.so"},
+        {"pyname": "pkg._m.g", "cfunc": "g", "library": "pkg___1/pkg/_m.so",
+         "gc": True}]}))
+    assert [r["cfunc"] for r in load_rows(str(f))] == ["f", "g"]
+    assert [r["cfunc"] for r in load_rows(str(f), gc_rows=False)] == ["f"]
+
+
+def _stitcher(tmp_path):
+    from pyxray.installer import PackageInstaller
+    from pyxray.xlcg import XlcgPipeline
+    inst = PackageInstaller(str(tmp_path / "g"))
+    inst.always = False
+    s = XlcgPipeline.__new__(XlcgPipeline)
+    s.installer = inst
+    s.git_root = inst.git_root
+    s.bridges_from = "bridges"
+    s.static_scan = True
+    s.gc_heap = True
+    s.analysis_tree = str(tmp_path / "tree")
+    (tmp_path / "tree" / "pkg").mkdir(parents=True, exist_ok=True)
+    return s
+
+
+def test_xlcg_reuses_a_table_and_leaf_bridges_of_the_same_scan_only(
+        tmp_path, monkeypatch):
+    from pyxray import bridges, utils, paths
+    s = _stitcher(tmp_path)
+    leaf = tmp_path / "leaf_bridges.json"
+    leaf.write_text(json.dumps({"bridges_from": "bridges",
+                                "static_scan": True}))
+    assert not s._leaf_bridges_current(str(leaf))     # made before the scan
+    leaf.write_text(json.dumps({"bridges_from": "bridges",
+                                "static_scan": True, "gc_heap": True}))
+    assert s._leaf_bridges_current(str(leaf))
+    s.gc_heap = False
+    assert not s._leaf_bridges_current(str(leaf))
+    s.gc_heap = True
+
+    so = tmp_path / "tree" / "pkg" / "_m.so"
+    so.write_bytes(b"\x7fELF built once")
+    path = Path(paths.package_bridges_path(s.git_root, "pkg", "1"))
+    path.parent.mkdir(parents=True)
+    shas = {"pkg___1/pkg/_m.so": utils.sha256_file(str(so))}
+    calls = []
+
+    class Walk:
+        def __init__(self, pkg, ver, git_root, installer, analysis_tree=None,
+                     static_scan=True, gc_heap=True):
+            calls.append(("new", static_scan, gc_heap))
+
+        def ensure_static_scan(self):
+            calls.append("ensure")
+
+        def process(self, force=False, install=True):
+            calls.append("walk")
+    monkeypatch.setattr(bridges, "BridgeDetector", Walk)
+    path.write_text(json.dumps({"bridges": [], "lib_shas": shas}))
+    s.package_bridges("pkg:1", s.analysis_tree)
+    assert calls == [("new", True, True), "walk"]   # same binaries, no scan
+    assert not s.bridges_match_tree(str(tmp_path / "none.json"), s.analysis_tree)
+    calls.clear()
+    path.write_text(json.dumps({"bridges": [], "lib_shas": shas,
+                                "gc_heap": True}))
+    s.package_bridges("pkg:1", s.analysis_tree)
+    assert calls == [("new", True, True), "ensure"]
+    calls.clear()
+    s.gc_heap = False
+    path.write_text(json.dumps({"bridges": [], "lib_shas": shas}))
+    s.package_bridges("pkg:1", s.analysis_tree)
+    assert calls == [("new", True, True), "ensure"]  # no scan wanted: reused
+
+
+def test_xlcg_tells_the_resolver_to_leave_the_gc_rows_out(tmp_path,
+                                                          monkeypatch):
+    from pyxray import utils
+    s = _stitcher(tmp_path)
+    cmds = []
+    monkeypatch.setattr(utils, "run_cmd",
+                        lambda cmd: (cmds.append(cmd), (0, "", ""))[1])
+    s.do_resolve_bridges_single("cg.json", "/tree", "out.json", "pkg",
+                                "/b.json")
+    assert "--no-gc-heap" not in cmds[0]
+    s.gc_heap = False
+    s.do_resolve_bridges_single("cg.json", "/tree", "out.json", "pkg",
+                                "/b.json")
+    assert "--no-gc-heap" in cmds[1]
+
+
+def test_cli_takes_no_gc_heap_on_every_command_that_finds_bridges():
+    from pyxray.cli import build_parser
+    for cmd in ("bridges", "bridge-reach", "xlcg"):
+        assert build_parser().parse_args([cmd, "pkg:1"]).gc_heap is True
+        assert build_parser().parse_args(
+            [cmd, "pkg:1", "--no-gc-heap"]).gc_heap is False
 
 
 # ---- loading a submodule: the real parent before a stub

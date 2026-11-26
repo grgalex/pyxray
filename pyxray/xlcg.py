@@ -36,7 +36,8 @@ _MADE_BY_ALIASES = {'resolver': 'bridges', 'candidates': 'leaf-bridges'}
 
 class XlcgPipeline:
     def __init__(self, package, git_root, installer, binary_always=False,
-                 bridges_from=DEFAULT_BRIDGES_FROM, static_scan=True):
+                 bridges_from=DEFAULT_BRIDGES_FROM, static_scan=True,
+                 gc_heap=True):
         self.package = package
         self.binary_always = binary_always
         if bridges_from not in BRIDGES_FROM:
@@ -47,10 +48,12 @@ class XlcgPipeline:
         # binaries found (bridges.BridgeDetector), and the resolver
         # matches against those rows too; --no-static-scan turns both off
         self.static_scan = static_scan
-        if not static_scan and bridges_from != 'bridges':
-            log.warning("--no-static-scan has no effect with --bridges-from "
-                        f"{bridges_from}: only the resolver reads the "
-                        "package's bridges table")
+        # Likewise the GC heap scan of the walk and the rows only it found
+        self.gc_heap = gc_heap
+        if (not static_scan or not gc_heap) and bridges_from != 'bridges':
+            log.warning("--no-static-scan and --no-gc-heap have no effect "
+                        f"with --bridges-from {bridges_from}: only the "
+                        "resolver reads the package's bridges table")
         self.name = package.split(':')[0]
         self.version = package.split(':')[1]
         self.git_root = git_root
@@ -220,6 +223,8 @@ class XlcgPipeline:
         ]
         if not self.static_scan:
             cmd.append('--no-static-scan')
+        if not self.gc_heap:
+            cmd.append('--no-gc-heap')
         if getattr(self.installer, 'app_dir', None):
             cmd += ['-x', self.installer.app_dir]
         ret, out, err = utils.run_cmd(cmd)
@@ -245,6 +250,10 @@ class XlcgPipeline:
         if self.bridges_from == 'bridges' \
                 and bool(made.get('static_scan')) != self.static_scan:
             # resolved against a table with, or without, the static rows
+            return False
+        if self.bridges_from == 'bridges' \
+                and bool(made.get('gc_heap')) != self.gc_heap:
+            # or with, or without, the rows only the GC heap scan found
             return False
         return True
 
@@ -286,30 +295,35 @@ class XlcgPipeline:
         `lib_shas` match the files there, else the module walk is run on the
         tree the way `pyxray bridges` runs it, and written to the package's
         bridges path."""
-        from pyxray.bridges import BridgeDetector
+        from pyxray.bridges import BridgeDetector, made_with_gc_heap
         pkg, ver = utils.pkg_name_to_tuple(dep)
         new = paths.package_bridges_path(self.git_root, pkg, ver)
         path = paths.existing_or_legacy(
             new, paths.legacy_package_bridges_path(self.git_root, pkg, ver),
             f"bridges of {pkg}:{ver}")
-        if os.path.exists(path) and not self.installer.always \
-                and self.bridges_match_tree(path, tree):
-            log.info(f"Bridges of {pkg}:{ver} at {path} match the analysis "
-                     f"tree — reusing")
-            if self.static_scan:
-                # a file the walk wrote with --no-static-scan: the scan
-                # reads the same binaries, so it is added, not re-walked
-                BridgeDetector(pkg, ver, self.git_root, self.installer,
-                               analysis_tree=tree,
-                               static_scan=True).ensure_static_scan()
-            return path
         if os.path.exists(path) and not self.installer.always:
-            log.info(f"Bridges of {pkg}:{ver} at {path} were read from other "
-                     f"binaries than the analysis tree's — walking again")
+            if not self.bridges_match_tree(path, tree):
+                log.info(f"Bridges of {pkg}:{ver} at {path} were read from "
+                         f"other binaries than the analysis tree's — "
+                         f"walking again")
+            elif self.gc_heap and not made_with_gc_heap(path):
+                log.info(f"Bridges of {pkg}:{ver} at {path} were made "
+                         f"without the GC heap scan — walking again")
+            else:
+                log.info(f"Bridges of {pkg}:{ver} at {path} match the "
+                         f"analysis tree — reusing")
+                if self.static_scan:
+                    # a file the walk wrote with --no-static-scan: the scan
+                    # reads the same binaries, so it is added, not re-walked
+                    BridgeDetector(pkg, ver, self.git_root, self.installer,
+                                   analysis_tree=tree,
+                                   static_scan=True).ensure_static_scan()
+                return path
         try:
             BridgeDetector(pkg, ver, self.git_root, self.installer,
                            analysis_tree=tree,
-                           static_scan=self.static_scan).process(
+                           static_scan=self.static_scan,
+                           gc_heap=self.gc_heap).process(
                                force=True, install=False)
         except PyXrayError as e:
             # identity, PyInit and dlopen still resolve without the table;

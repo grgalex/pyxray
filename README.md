@@ -313,6 +313,8 @@ Options:
   -W, --wheel-only     Use pre-built wheels instead of source builds
   --static-scan        Join the static ELF bridge scan to the object-layout
   --no-static-scan     analysis (default: on; bridges/bridge-reach/xlcg)
+  --no-gc-heap         Skip the GC heap scan of the object-layout analysis
+                       (default: on; bridges/bridge-reach/xlcg)
   --bridges-from SRC   bridges (default) or leaf-bridges: how xlcg resolves the
                        call graph's names to bridges
   --analysis-of N:V    bridges/bridge-reach: analyse the binaries of a completed
@@ -338,6 +340,7 @@ Options:
 Latest changes (1.1.0, unreleased):
 
 - Static ELF bridge scan, on by default: the binding tables are read out of each extension module's ELF image and joined to the bridges the object-layout analysis finds. `--no-static-scan` turns it off.
+- GC heap scan, on by default: after each extension module's object layout is read, every object the garbage collector tracks is examined too, so a callable stored nowhere `dir()` reaches is still a bridge. `--no-gc-heap` turns it off.
 - Bridges through programmatically loaded libraries: calls through `ctypes`, `cffi` and `numpy.ctypeslib` handles become bridges to the library's functions.
 - Analyse a deployed environment as it is deployed: `--install-dir`, `--app-dir`, `scripts/build-target-image.sh`, `--syms-from-source`.
 - Fix: a submodule is loaded under its real parent package. Every pyyaml bridge was named `_yaml.X` and seven numpy.random modules gave no bridges at all.

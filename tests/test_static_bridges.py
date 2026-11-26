@@ -714,6 +714,7 @@ class TestStitcherStaticScan:
         s.git_root = inst.git_root
         s.bridges_from = 'bridges'
         s.static_scan = static_scan
+        s.gc_heap = True
         s.analysis_tree = str(tmp_path / 'tree')
         (tmp_path / 'tree' / 'pkg').mkdir(parents=True)
         return s
@@ -724,7 +725,7 @@ class TestStitcherStaticScan:
         out.write_text(json.dumps({'bridges_from': 'bridges'}))
         assert not s._leaf_bridges_current(str(out))
         out.write_text(json.dumps({'bridges_from': 'bridges',
-                                   'static_scan': True}))
+                                   'static_scan': True, 'gc_heap': True}))
         assert s._leaf_bridges_current(str(out))
         s.static_scan = False
         assert not s._leaf_bridges_current(str(out))
@@ -737,13 +738,15 @@ class TestStitcherStaticScan:
         so.write_bytes(b'\x7fELF built once')
         path = Path(paths.package_bridges_path(s.git_root, 'pkg', '1'))
         path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({'bridges': [], 'lib_shas': {
-            'pkg___1/pkg/_m.so': utils.sha256_file(str(so))}}))
+        path.write_text(json.dumps({'bridges': [], 'gc_heap': True,
+                                    'lib_shas': {'pkg___1/pkg/_m.so':
+                                                 utils.sha256_file(str(so))}}))
         calls = []
 
         class Walk:
             def __init__(self, pkg, ver, git_root, installer,
-                         analysis_tree=None, static_scan=False):
+                         analysis_tree=None, static_scan=False,
+                         gc_heap=True):
                 calls.append(('new', pkg, static_scan))
 
             def ensure_static_scan(self):

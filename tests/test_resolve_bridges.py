@@ -546,6 +546,7 @@ class TestBridgesFromFlag:
         s.pkg2pcg = {'pillow:12.2.0': 'p.json', 'olefile:0.47': 'o.json'}
         s.bridges_from = bridges_from
         s.static_scan = False
+        s.gc_heap = True
         return s
 
     def test_default_resolves_against_each_packages_bridges(
@@ -599,8 +600,11 @@ class TestBridgesFromFlag:
         assert s._leaf_bridges_current(str(out))
         s.bridges_from = 'bridges'
         assert not s._leaf_bridges_current(str(out))
-        # what a file made before the rename says it was made by
-        out.write_text(json.dumps({'bridges_from': 'resolver'}))
+        # what a file made before the rename says it was made by (the
+        # scan flags are checked apart: a file saying nothing of the GC
+        # heap scan is redone, test_bridge_defects.py)
+        out.write_text(json.dumps({'bridges_from': 'resolver',
+                                   'gc_heap': True}))
         assert s._leaf_bridges_current(str(out))
 
 
@@ -619,7 +623,8 @@ class TestPackageBridges:
 
         class Walk:
             def __init__(self, pkg, ver, git_root, installer,
-                         analysis_tree=None, static_scan=False):
+                         analysis_tree=None, static_scan=False,
+                         gc_heap=True):
                 walks.append((pkg, ver, analysis_tree))
                 self.path = paths.package_bridges_path(git_root, pkg, ver)
 
@@ -634,7 +639,7 @@ class TestPackageBridges:
     def _write(self, path, so_sha):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({
-            'bridges': [], 'lib_shas': {
+            'bridges': [], 'gc_heap': True, 'lib_shas': {
                 'pillow___12.2.0/PIL/_imaging.so': so_sha}}))
 
     def test_bridges_made_from_the_same_binaries_are_reused(

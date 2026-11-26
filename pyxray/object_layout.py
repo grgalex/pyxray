@@ -116,11 +116,12 @@ def parse_args():
               "analysing a run's analysis tree."),
     )
     p.add_argument(
-        "--gc-peek",
-        action="store_true",
-        help=("Also enumerate every object the garbage collector tracks, "
-              "after each module's walk rows are posted (off by default: on "
-              "every package measured it found no row the walk did not)."),
+        "--no-gc-heap",
+        dest="gc_heap",
+        action="store_false",
+        help=("Skip the GC heap scan: the enumeration of every object the "
+              "garbage collector tracks, run after each module's walk rows "
+              "are posted. On by default; the output records `gc_heap`."),
     )
     return p.parse_args()
 
@@ -440,7 +441,7 @@ def _is_type(obj):
     """`obj` really is a type object. `isinstance` also believes an object
     whose `__class__` attribute says so, and reading a PyTypeObject out of
     such an object read garbage pointers until the process crashed (the GC
-    peek, Python 3.10, in a process that had imported numpy)."""
+    heap scan, Python 3.10, in a process that had imported numpy)."""
     return issubclass(type(obj), type)
 
 
@@ -449,7 +450,7 @@ def is_dunder(attr):
 
 class Analyzer():
     def __init__(self, package_path, sysdir_path, module_path, output_file,
-                 pkg_uuid=None, gc_peek=False):
+                 pkg_uuid=None, gc_heap=True):
         log.info(f"Initializing Analyzer for module: {module_path}")
         self.is_native_extension = False
         self.module_path = module_path
@@ -491,9 +492,9 @@ class Analyzer():
         self._owner = None
 
         # Which enumeration is running ('walk', 'types', 'gc') and the
-        # addresses only the GC peek found. The GC peek is off unless asked
-        # for (`--gc-peek`); it then runs after the walk's rows are posted.
-        self.gc_peek = gc_peek
+        # addresses only the GC heap scan found. The scan runs unless
+        # `--no-gc-heap` says not to, after the walk's rows are posted.
+        self.gc_heap = gc_heap
         self._phase = 'walk'
         self.gc_addrs = set()
 
@@ -1072,7 +1073,7 @@ class Analyzer():
     def _is_capsule(obj):
         return type(obj).__name__ == 'PyCapsule'
 
-    #: What the GC peek examines itself; any other object is examined
+    #: What the GC heap scan examines itself; any other object is examined
     #: through its type (its C side is the type's slots and methods).
     GC_CALLABLES = (types.BuiltinFunctionType, types.MethodDescriptorType,
                     types.MethodWrapperType, types.WrapperDescriptorType,
@@ -1149,8 +1150,8 @@ class Analyzer():
         return type(obj)
 
     def peek_gc(self):
-        """An optional third enumeration (`--gc-peek`): every object the
-        garbage collector tracks.
+        """The GC heap scan, the third enumeration: every object the
+        garbage collector tracks. On by default, `--no-gc-heap` skips it.
 
         It can reach what the walk and the type scan cannot: a function or
         descriptor stored nowhere a `dir()` reaches, a Cython closure, a
@@ -1166,7 +1167,7 @@ class Analyzer():
         their ids are."""
         self._phase = 'gc'
         objects = gc.get_objects()
-        log.info(f"GC peek: {len(objects)} tracked objects")
+        log.info(f"GC heap scan: {len(objects)} tracked objects")
         examined = unnamed = foreign = 0
         done = set()
         for obj in objects:
@@ -1193,7 +1194,7 @@ class Analyzer():
             try:
                 self.check_bingo(obj, pyname)
             except Exception as e:
-                log.debug(f"GC peek: {pyname}: {e}")
+                log.debug(f"GC heap scan: {pyname}: {e}")
             if _is_type(obj):
                 for member, pyname_m in self._type_members(obj, pyname):
                     try:
@@ -1201,7 +1202,7 @@ class Analyzer():
                     except Exception:
                         pass
         del objects
-        log.info(f"GC peek: examined {examined} objects ({unnamed} without "
+        log.info(f"GC heap scan: examined {examined} objects ({unnamed} without "
                  f"a name), skipped {foreign} "
                  f"of another module, of Python source or of the analyser; "
                  f"{len(self.gc_addrs)} new addresses")
@@ -1417,7 +1418,7 @@ class Analyzer():
         return self._result(set(self.symbol_addresses), with_init=True)
 
     def analyze_gc(self):
-        """The GC peek, after `analyze()`: the rows of the addresses only
+        """The GC heap scan, after `analyze()`: the rows of the addresses only
         it found. Run it only after the walk's rows are posted, so that a
         crash here (it reads pointers out of every object the interpreter
         tracks) cannot lose them."""
@@ -1510,8 +1511,8 @@ class Analyzer():
         gc_unnamed = sum(1 for b in gc_rows
                          if b['pyname'].startswith(GC_PLACEHOLDER))
         if not with_init:
-            log.info(f"GC peek of {self.mod_import_name}: {len(gc_rows)} "
-                     f"rows found only by the GC peek, {gc_unnamed} of them "
+            log.info(f"GC heap scan of {self.mod_import_name}: {len(gc_rows)} "
+                     f"rows found only by the GC heap scan, {gc_unnamed} of them "
                      f"unnamed")
 
         if with_init and self.is_native_extension:
@@ -1579,7 +1580,7 @@ def update_big(big, res):
                 found = True
                 if old.get('gc') and not new.get('gc'):
                     # another module's walk reached what this one's GC
-                    # peek found: the walk's name is the row's
+                    # heap scan found: the walk's name is the row's
                     old['pyname'] = new['pyname']
                     del old['gc']
                 # one row, reached from several modules: keep every fact
@@ -1600,25 +1601,25 @@ def update_big(big, res):
 
 
 def analyze_single(pkg, sysdir, so_file, output, queue, pkg_uuid=None,
-                   gc_peek=False):
-    """Post the walk's result, then (with `gc_peek`) the GC peek's: a crash
-    in the second loses only the second."""
+                   gc_heap=True):
+    """Post the walk's result, then (unless `gc_heap` is off) the GC heap
+    scan's: a crash in the second loses only the second."""
     try:
         analyzer = Analyzer(pkg, sysdir, so_file, output, pkg_uuid=pkg_uuid,
-                            gc_peek=gc_peek)
+                            gc_heap=gc_heap)
         res = analyzer.analyze()
         queue.put(res)
     except Exception as e:
         log.critical(f"Process failed for {so_file}: {e}", exc_info=True)
         return
-    if not gc_peek:
+    if not gc_heap:
         return
     gc_res = None
     try:
         if analyzer.is_native_extension:
             gc_res = analyzer.analyze_gc()
     except Exception as e:
-        log.critical(f"GC peek failed for {so_file}: {e}", exc_info=True)
+        log.critical(f"GC heap scan failed for {so_file}: {e}", exc_info=True)
     queue.put({'gc_pass': gc_res})
 
 
@@ -1649,7 +1650,10 @@ def main():
     big = {'objects_examined': 0, 'callable_objects': 0, 'foreign_callable_objects': 0,
            'duration_sec': 0,
            'count': 0, 'modules': [], 'jump_libs': [], 'lib_shas': {},
-           'bridges': []}
+           'bridges': [],
+           # whether the GC heap scan ran: a reader wanting its rows
+           # walks a file that says otherwise again
+           'gc_heap': args.gc_heap}
     mpq = multiprocessing.Queue()
 
     processes = []
@@ -1658,12 +1662,12 @@ def main():
         for so_file in so_files:
             log.info(f"Launching process for {so_file}")
             p = multiprocessing.Process(target=analyze_single, args=(pkg, args.sysdir, so_file, args.output, mpq,
-                                        args.pkg_uuid, args.gc_peek))
+                                        args.pkg_uuid, args.gc_heap))
             p.start()
             processes.append(p)
 
-            # the walk's result, then with --gc-peek the GC peek's
-            expected = ['walk'] + (['GC peek'] if args.gc_peek else [])
+            # the walk's result, then (unless --no-gc-heap) the scan's
+            expected = ['walk'] + (['GC heap scan'] if args.gc_heap else [])
             while expected:
                 try:
                     res = mpq.get(timeout=30)
@@ -1672,7 +1676,7 @@ def main():
                         log.error(f"Process for {so_file} died unexpectedly "
                                   f"before posting its {expected[0]} rows"
                                   + ("; the walk's rows are kept"
-                                     if expected[0] == 'GC peek' else ''))
+                                     if expected[0] == 'GC heap scan' else ''))
                         break
                     log.debug("Waiting for worker process...")
                     continue
@@ -1693,7 +1697,7 @@ def main():
 
     log.info(f"Duration (seconds): {big['duration_sec']}")
     log.info(f"Total Bridges Found: {len(big['bridges'])} "
-             f"({big.get('gc_rows', 0)} only by the GC peek, "
+             f"({big.get('gc_rows', 0)} only by the GC heap scan, "
              f"{big.get('gc_unnamed', 0)} of them unnamed)")
     log.info(f"Objects Examined: {big['objects_examined']}")
     log.info(f"Callable Objects Examined: {big['callable_objects']}")

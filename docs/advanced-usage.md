@@ -263,6 +263,8 @@ Options:
   -W, --wheel-only     Use pre-built wheels instead of source builds
   --static-scan        Join the static ELF bridge scan to the object-layout
   --no-static-scan     analysis (default: on; bridges/bridge-reach/xlcg)
+  --no-gc-heap         Skip the GC heap scan of the object-layout analysis
+                       (default: on; bridges/bridge-reach/xlcg)
   --bridges-from SRC   bridges (default) or leaf-bridges: how xlcg resolves the
                        call graph's names to bridges
   --analysis-of N:V    bridges/bridge-reach: analyse the binaries of a completed

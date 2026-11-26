@@ -244,7 +244,7 @@ def resolve_packages(args):
 def _do_bridges_single(pkg_spec, git_root, always, jobs=1,
                        source_dir=None, install_dir=None,
                        wheel_only=False, app=None, syms=False, run_label=None,
-                       analysis_of=None, static_scan=True):
+                       analysis_of=None, static_scan=True, gc_heap=True):
     """Run bridge detection for a single package."""
     from pyxray.bridges import BridgeDetector
 
@@ -264,7 +264,8 @@ def _do_bridges_single(pkg_spec, git_root, always, jobs=1,
     tree = paths.analysis_tree_path(git_root, analysis_of, inst.run_label) \
         if analysis_of else None
     detector = BridgeDetector(name, version, git_root, inst,
-                              analysis_tree=tree, static_scan=static_scan)
+                              analysis_tree=tree, static_scan=static_scan,
+                              gc_heap=gc_heap)
     detector.process()
     log.info(f"=== Bridges complete: {detector.existing_bridges_path()} ===")
 
@@ -292,7 +293,7 @@ def cmd_bridges(args):
                     args.wheel_only, _app_args(args),
                     args.syms_from_source, args.run_label,
                     getattr(args, "analysis_of", None),
-                    args.static_scan,
+                    args.static_scan, args.gc_heap,
                 ): pkg for pkg in packages
             }
             done = 0
@@ -312,14 +313,14 @@ def cmd_bridges(args):
                 args.source_dir, args.install_dir,
                 args.wheel_only, _app_args(args), args.syms_from_source,
                 args.run_label, getattr(args, "analysis_of", None),
-                args.static_scan)
+                args.static_scan, args.gc_heap)
 
 
 def _do_bridge_reach_single(pkg_spec, git_root, always, binary_always,
                             jobs=1, source_dir=None, install_dir=None,
                             wheel_only=False, app=None, syms=False,
                             analysis_of=None, run_label=None,
-                            static_scan=True):
+                            static_scan=True, gc_heap=True):
     """Run bridge reachability analysis for a single package."""
     from pyxray.bridge_reach import BridgeReachAnalyzer
 
@@ -337,7 +338,7 @@ def _do_bridge_reach_single(pkg_spec, git_root, always, binary_always,
 
     analyzer = BridgeReachAnalyzer(
         name, version, git_root, inst, binary_always, jobs=jobs,
-        analysis_of=analysis_of, static_scan=static_scan)
+        analysis_of=analysis_of, static_scan=static_scan, gc_heap=gc_heap)
     analyzer.process()
     log.info(f"=== Bridge reachability complete: {analyzer.output_path} ===")
 
@@ -363,7 +364,7 @@ def cmd_bridge_reach(args):
             syms=args.syms_from_source,
             analysis_of=getattr(args, "analysis_of", None),
             run_label=getattr(args, "run_label", None),
-            static_scan=args.static_scan)
+            static_scan=args.static_scan, gc_heap=args.gc_heap)
 
 
 def _do_xlcg_single(pkg_spec, git_root, always, binary_always, jobs=1,
@@ -371,7 +372,7 @@ def _do_xlcg_single(pkg_spec, git_root, always, binary_always, jobs=1,
                      wheel_only=False, requirements=None, app=None,
                      syms=False, app_max_iter=1, build_options=None,
                      run_label=None, pycg_time_budget=0,
-                     bridges_from='bridges', static_scan=True):
+                     bridges_from='bridges', static_scan=True, gc_heap=True):
     """Run full XLCG pipeline for a single package."""
     from pyxray.resolve_deps import DependencyResolver
     from pyxray.python_cg import PyCGRunner
@@ -461,7 +462,8 @@ def _do_xlcg_single(pkg_spec, git_root, always, binary_always, jobs=1,
     with utils.StageTimer(f"[3/5] Stitching + binary CG ({name}:{version})"):
         stitcher = XlcgPipeline(
             pkg_spec, git_root, inst, binary_always,
-            bridges_from=bridges_from, static_scan=static_scan)
+            bridges_from=bridges_from, static_scan=static_scan,
+            gc_heap=gc_heap)
         stitcher.process()
 
     # Stage 4: Reachability analysis
@@ -504,7 +506,7 @@ def cmd_xlcg(args):
                     _app_args(args), args.syms_from_source,
                     args.app_max_iter, _build_options(args),
                     args.run_label, args.pycg_time_budget,
-                    args.bridges_from, args.static_scan,
+                    args.bridges_from, args.static_scan, args.gc_heap,
                 ): pkg for pkg in packages
             }
             done = 0
@@ -527,7 +529,8 @@ def cmd_xlcg(args):
                 getattr(args, 'requirements', None),
                 _app_args(args), args.syms_from_source,
                 args.app_max_iter, _build_options(args), args.run_label,
-                args.pycg_time_budget, args.bridges_from, args.static_scan)
+                args.pycg_time_budget, args.bridges_from, args.static_scan,
+                args.gc_heap)
 
 
 def cmd_static_bridges(args):
@@ -735,12 +738,24 @@ Examples:
                  "re-walked; a run with --no-static-scan leaves the added "
                  "rows out")
 
+    def add_gc_heap_arg(p):
+        p.add_argument(
+            '--no-gc-heap', dest='gc_heap', action='store_false',
+            help="Skip the GC heap scan: after each extension module's "
+                 "object layout is read, every object the garbage collector "
+                 "tracks is examined too, which reaches a callable stored "
+                 "nowhere dir() does. On by default. A bridges file made "
+                 "without the scan is analysed again by a run that wants "
+                 "it; a run with --no-gc-heap leaves the rows only the "
+                 "scan found out")
+
     p = subparsers.add_parser(
         'bridges',
         help='Find Python-to-native bridges of the given package itself '
              '(dependencies excluded)')
     add_common_args(p)
     add_static_scan_arg(p)
+    add_gc_heap_arg(p)
     p.add_argument(
         '--analysis-of', metavar='NAME:VERSION',
         help="Detect bridges in a completed run's analysis tree — the very "
@@ -754,6 +769,7 @@ Examples:
              '(baseline for CVE reachability)')
     add_common_args(p, with_binary=True)
     add_static_scan_arg(p)
+    add_gc_heap_arg(p)
     p.add_argument(
         '--analysis-of', metavar='NAME:VERSION',
         help="Reuse a completed run's analysis tree and binary-CG cache: the "
@@ -764,6 +780,7 @@ Examples:
         'xlcg', help='Compute cross-language call graph (XLCG)')
     add_common_args(p, with_binary=True)
     add_static_scan_arg(p)
+    add_gc_heap_arg(p)
     p.add_argument(
         '--bridges-from', choices=('bridges', 'leaf-bridges'),
         default='bridges',
