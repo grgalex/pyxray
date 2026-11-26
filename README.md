@@ -344,7 +344,7 @@ Options:
 
 ## Changelog
 
-Latest changes (1.1.0, unreleased):
+Latest changes (1.2.0):
 
 - Static ELF bridge scan, on by default: the binding tables are read out of each extension module's ELF image and joined to the bridges the object-layout analysis finds. `--no-static-scan` turns it off.
 - GC heap scan, on by default: after each extension module's object layout is read, every object the garbage collector tracks is examined too, so a callable stored nowhere `dir()` reaches is still a bridge. `--no-gc-heap` turns it off.

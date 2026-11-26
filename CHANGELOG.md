@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 (unreleased)
+## 1.2.0 (2026-11-26)
 
 - Static ELF bridge scan, on by default: the binding tables (`PyMethodDef`, `PyGetSetDef`, `PyTypeObject`, `PyType_Spec`, `PyModuleDef`, cffi's `_cffi_globals`, PyO3's items) are read out of each extension module's ELF image and joined to the bridges the object-layout analysis finds. `pyxray static-bridges FILE.so` runs it on one file, `--no-static-scan` turns it off.
 - GC heap scan, on by default: after each extension module's object layout is read, every object the garbage collector tracks is examined too, so a callable stored nowhere `dir()` reaches is still a bridge. `--no-gc-heap` turns it off. A bridges file made without the scan is analysed again by a run that wants it.
