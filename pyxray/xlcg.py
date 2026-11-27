@@ -447,16 +447,22 @@ class XlcgPipeline:
             log.info(f"Binary CG of {lib} ({pkg_name}) exists — skipping")
             return
 
+        # Ghidra writes next to the cache entry and the finished graph is
+        # moved into place: a run reading the cache never sees a partial file
+        tmp_path = output_path + '.tmp'
         with tempfile.TemporaryDirectory() as temp_dir:
             cmd = [
                 sys.executable, '-m', 'ghidra_callgraph',
                 "-i", binary_path,
-                "-o", output_path,
+                "-o", tmp_path,
                 "-d", temp_dir,
                 "-n", lib,
             ]
             log.info(cmd)
             utils.run_cmd_checked(cmd, timeout=None)
+        if not os.path.exists(tmp_path):
+            raise PyXrayError(f"ghidra_callgraph wrote no graph for {lib}")
+        os.replace(tmp_path, output_path)
 
         ghidra.add_fun_suffix(lib, output_path)
         log.info(f"Stored binary cg at: {output_path}")

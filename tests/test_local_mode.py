@@ -673,8 +673,11 @@ class _FakePyCG:
         self._cg_json = cg_json
 
     def communicate(self, timeout=None):
-        os.makedirs(os.path.dirname(self._cg_json), exist_ok=True)
-        with open(self._cg_json, "w") as f:
+        # writes where it was told to, like PyCG: the runner moves the file
+        # into place afterwards
+        out = self.cmd[self.cmd.index('--output') + 1]
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        with open(out, "w") as f:
             json.dump(self._json_body, f)
         return "", ""
 

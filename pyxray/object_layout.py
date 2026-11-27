@@ -1710,8 +1710,7 @@ def main():
     if args.output is None:
         log.info(json.dumps(big, indent=2))
     else:
-        with open(args.output, 'w') as outfile:
-            outfile.write(json.dumps(big, indent=2))
+        utils.write_json_atomic(args.output, big)
         log.info(f"Results written to {args.output}")
 
 if __name__ == "__main__":

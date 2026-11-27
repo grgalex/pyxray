@@ -170,8 +170,7 @@ class BridgeDetector:
                 empty['static'] = {'added': 0, 'agreed': 0, 'complete': True,
                                    'failed': {}, 'other_binary': [],
                                    'modules': [], 'rejected': {}}
-            with open(self.bridges_path, 'w') as f:
-                json.dump(empty, f, indent=2)
+            utils.write_json_atomic(self.bridges_path, empty)
             return
 
         base_d = self._base_dir()
@@ -249,8 +248,7 @@ class BridgeDetector:
             rel = os.path.relpath(m['path'], start=base_d)
             import_names[os.path.join(uuid, rel)] = m['import_name']
         summary = static_bridges.union(data, st, import_names)
-        with open(path, 'w') as f:
-            json.dump(data, f, indent=2)
+        utils.write_json_atomic(path, data)
         log.info(f"Static scan: {summary['agreed']} rows the walk had, "
                  f"{summary['added']} added"
                  + (f", {len(summary['failed'])} file(s) not read"

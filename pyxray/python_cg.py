@@ -101,7 +101,9 @@ class PyCGRunner:
             '--forge', 'PyPI',
             '--max-iter', max_iter,
             '--timestamp', '0',
-            '--output', self.partial_cg_path,
+            # written next to the cache entry and moved into place when PyCG
+            # is done: another run reading the cache never sees a partial file
+            '--output', self.partial_cg_path + '.tmp',
         ]
         # 0 (the default) means no limit; PyCG only ever stops iterating
         # early, it always writes a cg.json, and it records `incomplete` in
@@ -129,9 +131,10 @@ class PyCGRunner:
         log.info(f'ERR: {err}')
         log.info(f'RET: {ret}')
 
-        if not os.path.exists(self.partial_cg_path):
+        if not os.path.exists(self.partial_cg_path + '.tmp'):
             raise PyXrayError(
                 f'PyCG failed to produce callgraph for {self.package} (exit {ret})')
+        os.replace(self.partial_cg_path + '.tmp', self.partial_cg_path)
 
         log.info(f'Wrote partial callgraph to {self.partial_cg_path}')
         self.check_incomplete()
