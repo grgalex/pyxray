@@ -124,11 +124,11 @@ class TestWalkAddressMatching:
 
         a = object_layout.Analyzer(
             str(tree / 'cv2'), str(tree), str(link), None,
-            pkg_uuid='opencv_python___4.10.0.84')
+            pkg_uuid='opencv_python/4.10.0.84')
         target = a.address_target(0x7f5f0052a410, maps)
 
         assert target == (
-            'opencv_python___4.10.0.84/cv2/cv2.abi3.so',
+            'opencv_python/4.10.0.84/cv2/cv2.abi3.so',
             'FUN_0062a410_cv2_cv2.abi3.so')
 
     def test_address_outside_the_analysed_tree_is_not_a_bridge(self, tmp_path):
@@ -140,14 +140,14 @@ class TestWalkAddressMatching:
 
         a = object_layout.Analyzer(
             str(tree / 'cv2'), str(tree), str(link), None,
-            pkg_uuid='opencv_python___4.10.0.84')
+            pkg_uuid='opencv_python/4.10.0.84')
         assert a.address_target(0x7f5f0052a410, maps) is None
 
-    def test_pkg_uuid_defaults_to_the_sysdir_basename(self, tmp_path):
-        d = tmp_path / 'opencv_python___4.10.0.84'
-        d.mkdir()
+    def test_pkg_uuid_defaults_to_the_sysdirs_last_two_components(self, tmp_path):
+        d = tmp_path / 'opencv_python' / '4.10.0.84'
+        d.mkdir(parents=True)
         a = object_layout.Analyzer(str(d), str(d), str(d / 'x.so'), None)
-        assert a.pkg_uuid == 'opencv_python___4.10.0.84'
+        assert a.pkg_uuid == 'opencv_python/4.10.0.84'
         assert a.package_name == 'opencv_python'
         assert a.package_version == '4.10.0.84'
 
@@ -192,10 +192,10 @@ class TestBridgeReachTrustsOnlyTheAnalysedBuild:
         a.lib2bcg = {lib: str(cg)}
         a.lib2sha = {lib: analysed_bytes}
         a.bridge_lib_shas = {
-            'opencv_python___4.10.0.84/cv2/cv2.abi3.so': bridge_sha}
+            'opencv_python/4.10.0.84/cv2/cv2.abi3.so': bridge_sha}
         a.bridges = [{'pyname': 'cv2.imread',
                       'cfunc': 'FUN_0062a410_cv2_cv2.abi3.so',
-                      'library': 'opencv_python___4.10.0.84/cv2/cv2.abi3.so'}]
+                      'library': 'opencv_python/4.10.0.84/cv2/cv2.abi3.so'}]
         a.output_dir = str(tmp_path / 'out')
         a.output_path = str(tmp_path / 'out' / 'bridge_reach.json')
         return a

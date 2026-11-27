@@ -58,7 +58,7 @@ def _analyzer(tmp_path, needed):
     a.lib2sha = {}
     a.bridge_lib_shas = {}
     a.bridges = [{'pyname': 'demo.call', 'cfunc': 'a_entry',
-                  'library': 'demo___1.0/' + LIB_A}]
+                  'library': 'demo/1.0/' + LIB_A}]
     a.output_dir = str(tmp_path / 'out')
     a.output_path = str(tmp_path / 'out' / 'bridge_reach.json')
 

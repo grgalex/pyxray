@@ -523,7 +523,7 @@ class TestSymsFromSource:
         # a library shipped next to the modules (not an extension module)
         (site_packages / "numpy" / "libfoo.so.29.0").write_bytes(b"\x7fELF")
         (site_packages / "numpy" / "_ext.cpython-311-x86_64-linux-gnu.so").write_bytes(b"\x7fELF")
-        src = tmp_path / "r" / "data" / "install_source" / "numpy___2.0.2"
+        src = tmp_path / "r" / "data" / "install_source" / "n" / "numpy" / "2.0.2"
         (src / "numpy" / "core").mkdir(parents=True)
         exact = src / "numpy" / "core" / "_multiarray.cpython-311-x86_64-linux-gnu.so"
         exact.write_bytes(b"\x7fELF")
@@ -546,7 +546,7 @@ class TestSymsFromSource:
         assert f("numpy", "2.0.2", "numpy/_ext.cpython-311-x86_64-linux-gnu.so")[1] == "no source-built counterpart"
         assert f("numpy", "2.0.2", "cv2/cv2.abi3.so") == (None, "no source-built counterpart")
         # packages that fell back to the wheel are not debug builds
-        (tmp_path / "r" / "data" / "install_source" / "numpy___2.0.2.fallbacks.json").write_text(
+        (tmp_path / "r" / "data" / "install_source" / "n" / "numpy" / "2.0.2.fallbacks.json").write_text(
             '["pillow:12.2.0"]')
         assert f("numpy", "2.0.2", "PIL/_imaging.cpython-311-x86_64-linux-gnu.so", owner="Pillow:12.2.0") == (
             None, "source build fell back to the wheel")
@@ -854,7 +854,7 @@ class TestAnalysisTree:
 
     def test_accepted_modules_are_grafted_in(self, tmp_path, site_packages, monkeypatch):
         inst, st = self._stitcher(tmp_path, site_packages, True, monkeypatch)
-        src = tmp_path / "r" / "data" / "install_source" / "numpy___2.0.2"
+        src = tmp_path / "r" / "data" / "install_source" / "n" / "numpy" / "2.0.2"
         (src / "numpy" / "core").mkdir(parents=True)
         debug = src / "numpy" / "core" / "_multiarray.cpython-311-x86_64-linux-gnu.so"
         debug.write_bytes(b"\x7fELFdebug")
@@ -922,7 +922,7 @@ class TestBridgesWithAppDir:
 
     def test_never_deletes_a_tree_it_did_not_create(self, tmp_path, site_packages, app_dir, monkeypatch):
         inst, d = self._detector(tmp_path, site_packages, app_dir)
-        src = tmp_path / "r" / "data" / "install_source" / "coreapp___abc"
+        src = tmp_path / "r" / "data" / "install_source" / "c" / "coreapp" / "abc"
         src.mkdir(parents=True)
         (src / "precious.so").write_bytes(b"\x7fELF")
         # a target whose top-level names are not in the tree we were given

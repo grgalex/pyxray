@@ -540,19 +540,18 @@ class BridgeReachAnalyzer:
 
         # Create bridge entry nodes and connect to binary targets
         entry_ids = set()
-        pkg_prefix = (
-            f"{utils.normalize_name(self.name)}___{self.version}/")
+        pkg_prefix = paths.pkg_label(self.name, self.version) + '/'
 
         for bridge in self.bridges:
             pyname = bridge['pyname']
             cfunc = bridge['cfunc']
             lib_raw = bridge['library']
 
-            # Strip pkg___ver/ prefix to get relative lib path
+            # Strip the <name>/<version>/ prefix to get the relative lib path
             if lib_raw.startswith(pkg_prefix):
                 lib_rel = lib_raw[len(pkg_prefix):]
             else:
-                lib_rel = '/'.join(lib_raw.split('/')[1:])
+                lib_rel = paths.strip_pkg_label(lib_raw)
 
             # Create entry node
             entry_id = get_or_add(

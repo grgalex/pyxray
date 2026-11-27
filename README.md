@@ -102,7 +102,7 @@ The result is written to `data/bridges/m/markupsafe/3.0.2/bridges.json`. Each br
 {
   "pyname": "markupsafe._speedups._escape_inner",
   "cfunc": "escape_unicode",
-  "library": "markupsafe___3.0.2/markupsafe/_speedups.cpython-312-x86_64-linux-gnu.so"
+  "library": "markupsafe/3.0.2/markupsafe/_speedups.cpython-312-x86_64-linux-gnu.so"
 }
 ```
 

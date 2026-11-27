@@ -63,7 +63,7 @@ Example bridge entry:
 {
   "pyname": "nacl._sodium.lib.crypto_aead_chacha20poly1305_abytes",
   "cfunc": "_cffi_f_crypto_aead_chacha20poly1305_abytes",
-  "library": "pynacl___1.5.0/nacl/_sodium.abi3.so"
+  "library": "pynacl/1.5.0/nacl/_sodium.abi3.so"
 }
 ```
 

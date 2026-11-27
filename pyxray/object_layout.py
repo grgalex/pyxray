@@ -110,10 +110,11 @@ def parse_args():
         "-u",
         "--pkg-uuid",
         default=None,
-        help=("The <name>___<version> label to prefix reported library paths "
-              "with. Defaults to the sysdir's basename, which is only right "
-              "when the sysdir is an install tree; pass it explicitly when "
-              "analysing a run's analysis tree."),
+        help=("The <name>/<version> label to prefix reported library paths "
+              "with (paths.pkg_label). Defaults to the sysdir's last two "
+              "path components, which is only right when the sysdir is an "
+              "install tree; pass it explicitly when analysing a run's "
+              "analysis tree."),
     )
     p.add_argument(
         "--no-gc-heap",
@@ -457,15 +458,17 @@ class Analyzer():
         self.package_path = package_path
         self.mod_import_name = None
         self.sysdir_path = sysdir_path
-        # The `<normalized name>___<version>` label every reported library path
-        # is prefixed with. It used to be read off the sysdir's own basename,
-        # which only works while the sysdir is an install tree; a run's
-        # analysis tree (the binaries Ghidra really reads) is not named that
-        # way, so the caller passes the label instead.
-        self.pkg_uuid = pkg_uuid or os.path.basename(self.sysdir_path)
-        parts = self.pkg_uuid.split('___')
-        self.package_name = parts[0]
-        self.package_version = parts[1] if len(parts) > 1 else ''
+        # The `<normalized name>/<version>` label every reported library path
+        # is prefixed with (paths.pkg_label). It used to be read off the
+        # sysdir's own path, which only works while the sysdir is an install
+        # tree; a run's analysis tree (the binaries Ghidra really reads) is
+        # not named that way, so the caller passes the label instead.
+        self.pkg_uuid = pkg_uuid or '/'.join(
+            os.path.normpath(self.sysdir_path).split(os.sep)[-2:])
+        if '/' in self.pkg_uuid:
+            self.package_name, self.package_version = self.pkg_uuid.rsplit('/', 1)
+        else:
+            self.package_name, self.package_version = self.pkg_uuid, ''
         self.relimp_name = os.path.basename(package_path)
         self._lib_index = None
         self.visited = set()

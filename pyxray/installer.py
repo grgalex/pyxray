@@ -16,7 +16,7 @@ from pyxray import utils
 
 from pyxray import paths
 from pyxray import elf as elf_reader
-from pyxray.utils import PyXrayError, normalize_name
+from pyxray.utils import PyXrayError, namesnip, normalize_name
 
 log = logging.getLogger(__name__)
 
@@ -25,12 +25,14 @@ class PackageInstaller:
     """Manages package installations and top-level module discovery.
 
     Canonical layout under git_root/data/:
-        install/{norm_name___version}/          full install (wheels, for dep
+        install/<n>/<name>/<version>/           full install (wheels, for dep
                                                 resolution, stitching, lib discovery)
-        install_source/{norm_name___version}/   source build (--no-binary, for
+        install_source/<n>/<name>/<version>/    source build (--no-binary, for
                                                 GDB bridge detection)
-        install_solo/{norm_name___version}/     solo install (pkg only, no deps)
-        install_wheel/{norm_name___version}/    wheel install (binary wheels for ldd)
+        install_solo/<n>/<name>/<version>/      solo install (pkg only, no deps)
+        install_wheel/<n>/<name>/<version>/     wheel install (binary wheels for ldd)
+    (`namesnip`: the first letter, the normalized name, the version, the
+    same shape as runs/ and bridges/).
     """
 
     def __init__(self, git_root, always=False, jobs=None, wheel_only=False,
@@ -88,7 +90,7 @@ class PackageInstaller:
 
     @staticmethod
     def _uuid(name, version):
-        return f"{normalize_name(name)}___{version}"
+        return namesnip(name, version)
 
     def full_dir(self, name, version):
         return os.path.join(self._install_root, self._uuid(name, version))

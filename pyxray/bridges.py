@@ -179,7 +179,7 @@ class BridgeDetector:
             sys.executable, '-m', 'pyxray.object_layout',
             '-o', self.bridges_path,
             '-s', base_d,
-            '-u', f"{utils.normalize_name(self.package)}___{self.version}",
+            '-u', paths.pkg_label(self.package, self.version),
             '-l', 'debug'
         ]
         if not self.gc_heap:
@@ -208,7 +208,7 @@ class BridgeDetector:
             self.add_static_scan()
 
     def _pkg_uuid(self):
-        return f"{utils.normalize_name(self.package)}___{self.version}"
+        return paths.pkg_label(self.package, self.version)
 
     def _module_files(self):
         """The extension modules under the package's dirs and its naked

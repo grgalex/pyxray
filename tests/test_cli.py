@@ -51,10 +51,10 @@ class TestCLI:
         from pyxray.cli import build_parser
         args = build_parser().parse_args(
             ['--log', 'debug', 'static-bridges', 'a.so', 'b', '-o',
-             'out.json', '-u', 'p___1'])
+             'out.json', '-u', 'p/1'])
         assert args.command == 'static-bridges'
         assert args.paths == ['a.so', 'b'] and args.output == 'out.json'
-        assert args.pkg_uuid == 'p___1' and args.log == 'debug'
+        assert args.pkg_uuid == 'p/1' and args.log == 'debug'
 
     def test_no_command_fails(self):
         result = subprocess.run(

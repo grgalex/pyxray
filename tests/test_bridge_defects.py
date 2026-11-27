@@ -197,7 +197,7 @@ def _gc_analyzer(tmp_path, own="pkg._ext"):
     so.parent.mkdir(parents=True, exist_ok=True)
     so.write_bytes(b"")
     return Analyzer(str(so.parent), str(tmp_path), str(so), None,
-                    pkg_uuid="pkg___1.0"), own
+                    pkg_uuid="pkg/1.0"), own
 
 
 def test_gc_names_objects_by_introspection(tmp_path):
@@ -429,19 +429,19 @@ def test_a_bridges_file_made_without_the_scan_is_walked_again(tmp_path,
     assert cmds == []
     Path(d.bridges_path).write_text(json.dumps({
         "bridges": [], "modules": [{"path": "pkg/_m.so"}],
-        "lib_shas": {"pkg___1/pkg/_m.so": "0" * 64}}))
+        "lib_shas": {"pkg/1/pkg/_m.so": "0" * 64}}))
     assert not made_with_gc_heap(d.bridges_path)
     d.generate_bridges()
     assert len(cmds) == 1
     Path(d.bridges_path).write_text(json.dumps({
-        "bridges": [], "lib_shas": {"pkg___1/pkg/_m.so": "0" * 64},
+        "bridges": [], "lib_shas": {"pkg/1/pkg/_m.so": "0" * 64},
         "gc_heap": True}))
     assert made_with_gc_heap(d.bridges_path)
     d.generate_bridges()
     assert len(cmds) == 1
     d, cmds = _detector(tmp_path, monkeypatch, gc_heap=False)
     Path(d.bridges_path).write_text(json.dumps({
-        "bridges": [], "lib_shas": {"pkg___1/pkg/_m.so": "0" * 64}}))
+        "bridges": [], "lib_shas": {"pkg/1/pkg/_m.so": "0" * 64}}))
     d.generate_bridges()
     assert cmds == []
 
@@ -450,8 +450,8 @@ def test_resolver_leaves_the_gc_rows_out_with_no_gc_heap(tmp_path):
     from pyxray.resolve_bridges import load_rows
     f = tmp_path / "bridges.json"
     f.write_text(json.dumps({"bridges": [
-        {"pyname": "pkg._m.f", "cfunc": "f", "library": "pkg___1/pkg/_m.so"},
-        {"pyname": "pkg._m.g", "cfunc": "g", "library": "pkg___1/pkg/_m.so",
+        {"pyname": "pkg._m.f", "cfunc": "f", "library": "pkg/1/pkg/_m.so"},
+        {"pyname": "pkg._m.g", "cfunc": "g", "library": "pkg/1/pkg/_m.so",
          "gc": True}]}))
     assert [r["cfunc"] for r in load_rows(str(f))] == ["f", "g"]
     assert [r["cfunc"] for r in load_rows(str(f), gc_rows=False)] == ["f"]
@@ -492,7 +492,7 @@ def test_xlcg_reuses_a_table_and_leaf_bridges_of_the_same_scan_only(
     so.write_bytes(b"\x7fELF built once")
     path = Path(paths.package_bridges_path(s.git_root, "pkg", "1"))
     path.parent.mkdir(parents=True)
-    shas = {"pkg___1/pkg/_m.so": utils.sha256_file(str(so))}
+    shas = {"pkg/1/pkg/_m.so": utils.sha256_file(str(so))}
     calls = []
 
     class Walk:
@@ -559,7 +559,7 @@ def _loader(tmp_path, monkeypatch, pkg, init, ext):
     for name in (pkg, pkg + "._ext"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     a = Analyzer(str(site / pkg), str(site), str(mod), None,
-                 pkg_uuid=pkg + "___1")
+                 pkg_uuid=pkg + "/1")
     return a, site
 
 

@@ -19,8 +19,8 @@ class TestScanManifest:
         (inst / "numpy-2.0.2.dist-info").mkdir()
         (inst / "numpy-2.0.2.dist-info" / "RECORD").write_text(
             "numpy.libs/libopenblas.so,,\n")
-        os.makedirs(data / "install")
-        os.symlink(inst, data / "install" / "myapp___abc123")
+        os.makedirs(data / "install" / "m" / "myapp")
+        os.symlink(inst, data / "install" / "m" / "myapp" / "abc123")
 
         tool = tmp_path / "opt" / "pyxray" / "venv" / "lib"
         tool.mkdir(parents=True)

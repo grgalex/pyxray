@@ -1623,7 +1623,7 @@ def union(walk, static, import_names=None):
 
     `walk` is a bridges file as `object_layout` writes it, `static`
     the dict `scan` returns for the same files, `import_names` maps a
-    library (as both name it, `<pkg>___<ver>/<rel>`) to the name the walk
+    library (as both name it, `<pkg>/<ver>/<rel>`) to the name the walk
     imported it under. One row per (library, function): a function the
     walk reached keeps the walk's row, with the attribute and owner the
     static scan read for it in `static_attrs`/`static_owners` (read only
@@ -1743,7 +1743,7 @@ def add_arguments(p):
     p.add_argument('--root', help='library paths are relative to this '
                                   '(default: the file name)')
     p.add_argument('-u', '--pkg-uuid',
-                   help='<name>___<version> prefix for library paths, as '
+                   help='<name>/<version> prefix for library paths, as '
                         'the module walk writes them')
     return p
 

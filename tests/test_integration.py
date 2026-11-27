@@ -428,11 +428,10 @@ class TestXLCG:
         packages with dependencies (markupsafe has none) — that path is
         deps-only by design.
         """
-        from pyxray.utils import normalize_name
-        norm = normalize_name(self.PKG_NAME)
-        uuid = f"{norm}___{self.PKG_VERSION}"
-        full_dir   = os.path.join(REPO_ROOT, 'data', 'install',        uuid)
-        source_dir = os.path.join(REPO_ROOT, 'data', 'install_source', uuid)
+        from pyxray.utils import namesnip
+        snip = namesnip(self.PKG_NAME, self.PKG_VERSION)
+        full_dir   = os.path.join(REPO_ROOT, 'data', 'install',        snip)
+        source_dir = os.path.join(REPO_ROOT, 'data', 'install_source', snip)
 
         # Default mode: source_dir is created (alongside full_dir).
         shutil.rmtree(source_dir, ignore_errors=True)

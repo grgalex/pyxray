@@ -115,7 +115,7 @@ The target is the application directory. Its top-level packages and modules
 top-level `.py` files other than `setup.py`) are the target's code; `docs`,
 `static`, `templates`, `__pycache__` and anything in `--app-exclude` are
 skipped. PyXray keeps an internal index of the app under
-`data/install_solo/<name>___<version>/` (symlinks plus a minimal dist-info
+`data/install_solo/<n>/<name>/<version>/` (symlinks plus a minimal dist-info
 that exists only there). The `name:version` you pass is a label; a git SHA is
 fine. `--requirements` marks which installed packages are the app's direct
 dependencies; the full set is still what is installed.
@@ -161,7 +161,7 @@ scan manifest (`syms_fallback_reason`).
 Caveats: a debug build is a *similar* binary, not the same one. Inlined
 functions reappear as nodes, optional features may differ from the wheel, and a
 package that fails to build falls back to its wheel (recorded in
-`data/install_source/<name>___<version>.fallbacks.json`). pip's isolated build environment is
+`data/install_source/<n>/<name>/<version>.fallbacks.json`). pip's isolated build environment is
 constrained to `setuptools<82` so that sdists importing `pkg_resources` still
 build.
 

@@ -282,7 +282,7 @@ class XlcgPipeline:
         except (OSError, ValueError):
             return False
         for lib, sha in shas.items():
-            rel = lib.split('/', 1)[1] if '/' in lib else lib
+            rel = paths.strip_pkg_label(lib)
             try:
                 if utils.sha256_file(os.path.join(tree, rel)) != sha:
                     return False

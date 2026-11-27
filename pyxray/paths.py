@@ -8,7 +8,7 @@ import os
 import logging
 from pathlib import Path
 
-from pyxray.utils import namesnip
+from pyxray.utils import namesnip, normalize_name
 
 log = logging.getLogger(__name__)
 
@@ -96,3 +96,17 @@ def binary_cg_path(git_root, origin, pkg, version, lib, digest):
                             f"{os.path.basename(lib)}.{digest}.json")
     return os.path.join(git_root, 'data', 'cache', 'binary_cg', origin,
                         namesnip(pkg, version), f"{lib}.{digest}.json")
+
+
+def pkg_label(name, version):
+    """`<normalized name>/<version>`: the prefix of every library path a
+    package's bridges and call-graph nodes carry, as in
+    `pillow/12.2.0/PIL/_imaging.cpython-312-x86_64-linux-gnu.so`. The same
+    two components end every per-package directory under data/."""
+    return f"{normalize_name(name)}/{version}"
+
+
+def strip_pkg_label(lib):
+    """A library path without its `<name>/<version>/` prefix."""
+    parts = lib.split('/', 2)
+    return parts[2] if len(parts) == 3 else lib

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0 (unreleased)
+
+- Data layout: install trees live at `data/install*/<n>/<name>/<version>/`, the shape every other per-package directory under `data/` has, and the library paths in bridges and call-graph nodes are prefixed `<name>/<version>/` (`pillow/12.2.0/PIL/_imaging...so`) instead of `<name>___<version>/`. Data directories written by earlier versions are not migrated.
+
 ## 1.2.0 (2026-11-26)
 
 - Static ELF bridge scan, on by default: the binding tables (`PyMethodDef`, `PyGetSetDef`, `PyTypeObject`, `PyType_Spec`, `PyModuleDef`, cffi's `_cffi_globals`, PyO3's items) are read out of each extension module's ELF image and joined to the bridges the object-layout analysis finds. `pyxray static-bridges FILE.so` runs it on one file, `--no-static-scan` turns it off.

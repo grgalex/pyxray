@@ -434,12 +434,12 @@ def test_real_extension_stripped_keeps_python_names(tinyext, tmp_path):
 
 def test_cli_writes_a_bridges_file(tinyext, tmp_path):
     out = tmp_path / 'static_bridges.json'
-    sb.main([str(tinyext), '-o', str(out), '-u', 'tiny___1.0',
+    sb.main([str(tinyext), '-o', str(out), '-u', 'tiny/1.0',
              '--root', str(tinyext.parent)])
     import json
     d = json.loads(out.read_text())
     assert d['count'] == len(d['bridges']) == len(EXPECTED)
-    lib = 'tiny___1.0/' + tinyext.name
+    lib = 'tiny/1.0/' + tinyext.name
     assert set(d['lib_shas']) == {lib}
     assert {b['library'] for b in d['bridges']} == {lib}
 
@@ -449,21 +449,21 @@ def test_cli_writes_a_bridges_file(tinyext, tmp_path):
 # ---------------------------------------------------------------------------
 
 def _walk():
-    return {'count': 2, 'modules': [], 'jump_libs': ['pkg___1/pkg/_m.so'],
-            'lib_shas': {'pkg___1/pkg/_m.so': 'a' * 64},
+    return {'count': 2, 'modules': [], 'jump_libs': ['pkg/1/pkg/_m.so'],
+            'lib_shas': {'pkg/1/pkg/_m.so': 'a' * 64},
             'bridges': [
                 {'pyname': 'pkg._m.T.meth', 'cfunc': 'T_meth',
-                 'library': 'pkg___1/pkg/_m.so', 'attrs': ['meth'],
+                 'library': 'pkg/1/pkg/_m.so', 'attrs': ['meth'],
                  'owners': ['_m.T'], 'kinds': ['method']},
                 {'pyname': '___IMPORT___', 'cfunc': 'PyInit__m',
-                 'library': 'pkg___1/pkg/_m.so'},
+                 'library': 'pkg/1/pkg/_m.so'},
                 {'pyname': 'pkg._m.x.Cert.verify', 'cfunc': 'cert_verify',
-                 'library': 'pkg___1/pkg/_m.so', 'attrs': ['verify'],
+                 'library': 'pkg/1/pkg/_m.so', 'attrs': ['verify'],
                  'owners': ['pkg._m.x.Cert'], 'kinds': ['method']}]}
 
 
 def _static(sha='a' * 64):
-    lib = 'pkg___1/pkg/_m.so'
+    lib = 'pkg/1/pkg/_m.so'
 
     def row(pyname, owner, kind, sym, binding=None):
         return {'python_name': pyname, 'owner': owner, 'kind': kind,
@@ -471,9 +471,9 @@ def _static(sha='a' * 64):
                 'binding': binding}
     return {'count': 0, 'bridges': [], 'tables': {}, 'rejected': {lib: {}},
             'failed': {},
-            'lib_shas': {lib: sha, 'pkg___1/pkg/_other.so': 'c' * 64},
+            'lib_shas': {lib: sha, 'pkg/1/pkg/_other.so': 'c' * 64},
             'modules': [{'library': lib, 'module': '_m'},
-                        {'library': 'pkg___1/pkg/_other.so', 'module': None}],
+                        {'library': 'pkg/1/pkg/_other.so', 'module': None}],
             'rows': [
                 row('_m.___IMPORT___', '_m', 'module-init', 'PyInit__m'),
                 row('_m.T.meth', '_m.T', 'method', 'T_meth'),
@@ -493,7 +493,7 @@ def _static(sha='a' * 64):
 
 def test_union_adds_only_what_the_walk_lacks_named_as_the_walk_names():
     w = _walk()
-    summary = sb.union(w, _static(), {'pkg___1/pkg/_m.so': 'pkg._m'})
+    summary = sb.union(w, _static(), {'pkg/1/pkg/_m.so': 'pkg._m'})
     by = {b['cfunc']: b for b in w['bridges']}
     # the walk's row is kept as it was; the second attribute the table
     # names it under is kept apart, for runs that ask for the scan
@@ -505,11 +505,11 @@ def test_union_adds_only_what_the_walk_lacks_named_as_the_walk_names():
     assert by['T_meth']['kinds'] == ['method'] and 'static' not in by['T_meth']
     # the import row is the walk's; the static module-init row is not added
     assert by['PyInit__m'] == {'pyname': '___IMPORT___', 'cfunc': 'PyInit__m',
-                               'library': 'pkg___1/pkg/_m.so'}
+                               'library': 'pkg/1/pkg/_m.so'}
     # static-only rows, named under the import name
     assert by['T_get_size'] == {
         'pyname': 'pkg._m.T.size', 'cfunc': 'T_get_size',
-        'library': 'pkg___1/pkg/_m.so', 'attrs': ['size'], 'owners': ['_m.T'],
+        'library': 'pkg/1/pkg/_m.so', 'attrs': ['size'], 'owners': ['_m.T'],
         'kinds': ['getset-get'], 'static': True}
     assert by['T_new']['pyname'] == 'pkg._m.T'
     assert by['T_new']['attrs'] == [] and by['T_new']['owners'] == ['_m.T']
@@ -533,9 +533,9 @@ def test_union_adds_only_what_the_walk_lacks_named_as_the_walk_names():
     assert summary['complete'] and summary['other_binary'] == []
     assert w['count'] == len(w['bridges']) == 12
     # every scanned file is pinned; a library the walk read keeps its sha
-    assert w['lib_shas'] == {'pkg___1/pkg/_m.so': 'a' * 64,
-                             'pkg___1/pkg/_other.so': 'c' * 64}
-    assert w['jump_libs'] == ['pkg___1/pkg/_m.so']
+    assert w['lib_shas'] == {'pkg/1/pkg/_m.so': 'a' * 64,
+                             'pkg/1/pkg/_other.so': 'c' * 64}
+    assert w['jump_libs'] == ['pkg/1/pkg/_m.so']
     assert w['static']['modules'][0]['module'] == '_m'
 
 
@@ -544,17 +544,17 @@ def test_union_skips_a_file_the_walk_read_in_another_build():
     of a different build of that file must neither add rows to it nor
     replace the sha that lets bridges_match_tree catch the swap."""
     w = _walk()
-    summary = sb.union(w, _static(sha='z' * 64), {'pkg___1/pkg/_m.so': 'pkg._m'})
+    summary = sb.union(w, _static(sha='z' * 64), {'pkg/1/pkg/_m.so': 'pkg._m'})
     assert summary['added'] == 0 and summary['agreed'] == 0
-    assert summary['other_binary'] == ['pkg___1/pkg/_m.so']
-    assert w['lib_shas']['pkg___1/pkg/_m.so'] == 'a' * 64
+    assert summary['other_binary'] == ['pkg/1/pkg/_m.so']
+    assert w['lib_shas']['pkg/1/pkg/_m.so'] == 'a' * 64
     assert w['count'] == 3
 
 
 def test_union_reports_an_incomplete_scan():
     w = _walk()
     st = _static()
-    st['failed'] = {'pkg___1/pkg/_other.so': "ElfError('short')"}
+    st['failed'] = {'pkg/1/pkg/_other.so': "ElfError('short')"}
     summary = sb.union(w, st)
     assert summary['complete'] is False
     assert summary['failed'] == st['failed']
@@ -562,8 +562,8 @@ def test_union_reports_an_incomplete_scan():
 
 def test_union_twice_adds_nothing():
     w = _walk()
-    sb.union(w, _static(), {'pkg___1/pkg/_m.so': 'pkg._m'})
-    again = sb.union(w, _static(), {'pkg___1/pkg/_m.so': 'pkg._m'})
+    sb.union(w, _static(), {'pkg/1/pkg/_m.so': 'pkg._m'})
+    again = sb.union(w, _static(), {'pkg/1/pkg/_m.so': 'pkg._m'})
     assert again['added'] == 0 and w['count'] == 12
 
 
@@ -638,7 +638,7 @@ class TestDetectorStaticScan:
     def test_rows_join_the_walks_file(self, tmp_path, monkeypatch):
         d, so, scanned = self._detector(tmp_path, monkeypatch)
         d.add_static_scan()
-        assert scanned == [([str(so)], str(tmp_path / 'tree'), 'pkg___1')]
+        assert scanned == [([str(so)], str(tmp_path / 'tree'), 'pkg/1')]
         got = json.loads(Path(d.bridges_path).read_text())
         assert got['static']['added'] == 9
         by = {b['cfunc']: b for b in got['bridges']}
@@ -680,7 +680,7 @@ class TestDetectorStaticScan:
     def test_an_incomplete_scan_is_redone(self, tmp_path, monkeypatch):
         d, so, scanned = self._detector(tmp_path, monkeypatch)
         broken = _static()
-        broken['failed'] = {'pkg___1/pkg/_other.so': 'RuntimeError()'}
+        broken['failed'] = {'pkg/1/pkg/_other.so': 'RuntimeError()'}
         monkeypatch.setattr(sb, 'scan', lambda *a, **k: (
             scanned.append(a), broken)[1])
         d.generate_bridges()
@@ -739,7 +739,7 @@ class TestStitcherStaticScan:
         path = Path(paths.package_bridges_path(s.git_root, 'pkg', '1'))
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({'bridges': [], 'gc_heap': True,
-                                    'lib_shas': {'pkg___1/pkg/_m.so':
+                                    'lib_shas': {'pkg/1/pkg/_m.so':
                                                  utils.sha256_file(str(so))}}))
         calls = []
 
@@ -784,11 +784,11 @@ def _table(tmp_path):
     f = tmp_path / 'bridges.json'
     f.write_text(json.dumps({'bridges': [
         {'pyname': 'pkg._m.T.meth', 'cfunc': 'T_meth',
-         'library': 'pkg___1/pkg/_m.so', 'attrs': ['meth'],
+         'library': 'pkg/1/pkg/_m.so', 'attrs': ['meth'],
          'owners': ['_m.T'], 'kinds': ['method'],
          'static_attrs': ['alias'], 'static_owners': ['builtins.U']},
         {'pyname': 'pkg._m.T.size', 'cfunc': 'T_get_size',
-         'library': 'pkg___1/pkg/_m.so', 'attrs': ['size'],
+         'library': 'pkg/1/pkg/_m.so', 'attrs': ['size'],
          'owners': ['_m.T'], 'kinds': ['getset-get'], 'static': True}]}))
     return f
 
@@ -866,8 +866,8 @@ def test_scan_keeps_going_past_a_file_it_cannot_read(tinyext, tmp_path,
         real_init(self, path)
     monkeypatch.setattr(sb.Scan, '__init__', boom)
     out = sb.scan([str(bad), str(tinyext)], root=str(tmp_path),
-                  pkg_uuid='t___1')
-    assert list(out['failed']) == ['t___1/bad.so']
+                  pkg_uuid='t/1')
+    assert list(out['failed']) == ['t/1/bad.so']
     assert out['count'] == len(EXPECTED)
 
 

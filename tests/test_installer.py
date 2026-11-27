@@ -7,31 +7,31 @@ from pyxray.installer import PackageInstaller
 
 class TestUuid:
     def test_basic(self):
-        assert PackageInstaller._uuid("numpy", "1.26.4") == "numpy___1.26.4"
+        assert PackageInstaller._uuid("numpy", "1.26.4") == "n/numpy/1.26.4"
 
     def test_normalization(self):
-        assert PackageInstaller._uuid("PyJWT", "2.8.0") == "pyjwt___2.8.0"
+        assert PackageInstaller._uuid("PyJWT", "2.8.0") == "p/pyjwt/2.8.0"
 
     def test_hyphen(self):
-        assert PackageInstaller._uuid("charset-normalizer", "3.4.4") == "charset_normalizer___3.4.4"
+        assert PackageInstaller._uuid("charset-normalizer", "3.4.4") == "c/charset_normalizer/3.4.4"
 
 
 class TestPathHelpers:
     def test_full_dir(self):
         inst = PackageInstaller("/root", always=False)
-        assert inst.full_dir("numpy", "1.26.4") == "/root/data/install/numpy___1.26.4"
+        assert inst.full_dir("numpy", "1.26.4") == "/root/data/install/n/numpy/1.26.4"
 
     def test_solo_dir(self):
         inst = PackageInstaller("/root", always=False)
-        assert inst.solo_dir("numpy", "1.26.4") == "/root/data/install_solo/numpy___1.26.4"
+        assert inst.solo_dir("numpy", "1.26.4") == "/root/data/install_solo/n/numpy/1.26.4"
 
     def test_wheel_dir(self):
         inst = PackageInstaller("/root", always=False)
-        assert inst.wheel_dir("numpy", "1.26.4") == "/root/data/install_wheel/numpy___1.26.4"
+        assert inst.wheel_dir("numpy", "1.26.4") == "/root/data/install_wheel/n/numpy/1.26.4"
 
     def test_normalization_in_paths(self):
         inst = PackageInstaller("/root", always=False)
-        assert inst.full_dir("PyJWT", "2.8.0") == "/root/data/install/pyjwt___2.8.0"
+        assert inst.full_dir("PyJWT", "2.8.0") == "/root/data/install/p/pyjwt/2.8.0"
 
 
 class TestFindDistInfo:

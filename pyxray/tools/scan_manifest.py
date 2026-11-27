@@ -108,7 +108,7 @@ def build_manifest(pkg_spec, data_root, meta, tool_prefix, baseline_path=None,
     name, version = pkg_spec.split(':', 1)
     d = data_root
     rd = os.path.join(d, 'runs', namesnip(name, version), run_label)
-    install_dir = os.path.realpath(os.path.join(d, 'install', f"{normalize_name(name)}___{version}"))
+    install_dir = os.path.realpath(os.path.join(d, 'install', namesnip(name, version)))
 
     deps = _load(os.path.join(rd, 'dependencies', 'deps.json'), [])
     direct = _load(os.path.join(rd, 'dependencies', 'direct.json'), [])

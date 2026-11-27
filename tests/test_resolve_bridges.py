@@ -249,7 +249,7 @@ class TestPattern:
         # carries every attribute the address was reached by
         from pyxray import object_layout as A
         an = A.Analyzer(str(tmp_path), str(tmp_path), str(tmp_path / 'm.so'),
-                        None, pkg_uuid='pillow___12.2.0')
+                        None, pkg_uuid='pillow/12.2.0')
         an.mod_import_name = 'PIL._imaging'
         an._pointer('method', lambda o: 'PIL._imaging.ImagingCore')
         an.decide_bridge('PIL._imaging.ImagingCore.convert', 0x1000)
@@ -640,7 +640,7 @@ class TestPackageBridges:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({
             'bridges': [], 'gc_heap': True, 'lib_shas': {
-                'pillow___12.2.0/PIL/_imaging.so': so_sha}}))
+                'pillow/12.2.0/PIL/_imaging.so': so_sha}}))
 
     def test_bridges_made_from_the_same_binaries_are_reused(
             self, tmp_path, monkeypatch):
@@ -680,13 +680,13 @@ class TestPackageBridges:
         bridges = tmp_path / 'bridges.json'
         bridges.write_text(json.dumps({'bridges': [
             {'pyname': '___IMPORT___', 'cfunc': 'PyInit__imaging',
-             'library': 'pillow___12.2.0/' + F},
+             'library': 'pillow/12.2.0/' + F},
             {'pyname': 'ImagingCore.convert', 'cfunc': '_convert',
-             'library': 'pillow___12.2.0/' + F, 'attrs': ['convert'],
+             'library': 'pillow/12.2.0/' + F, 'attrs': ['convert'],
              'owners': ['PIL._imaging.ImagingCore'], 'kinds': ['tp_method']},
             # written before the walk recorded attrs: its one name decides
             {'pyname': 'ImagingCore.getbbox', 'cfunc': '_getbbox',
-             'library': 'pillow___12.2.0/' + F}]}))
+             'library': 'pillow/12.2.0/' + F}]}))
         rows = rb.load_rows(str(bridges))
         assert [(r['file'], r['cfunc'], r['attrs']) for r in rows] == [
             (F, '_convert', ['convert']), (F, '_getbbox', ['getbbox'])]

@@ -46,6 +46,7 @@ import sys
 import types
 
 from pyxray import analyze_candidates as ac
+from pyxray import paths
 from pyxray import elf
 from pyxray import utils
 from pyxray import ghidra
@@ -133,7 +134,7 @@ def name_address(addr, maps, index, sysdir, toolchain=None):
 
 def load_rows(bridges_file, static_rows=False, gc_rows=True):
     """The rows of a package's bridges file (the module walk's output),
-    with the library made tree-relative (the walk prefixes `<pkg>___<ver>/`).
+    with the library made tree-relative (the walk prefixes `<pkg>/<ver>/`).
 
     A file written before the walk recorded `attrs` gives each row the
     attribute of its one representative name only. Rows the static scan
@@ -151,8 +152,7 @@ def load_rows(bridges_file, static_rows=False, gc_rows=True):
             continue
         if b.get('gc') and not gc_rows:
             continue
-        lib = b.get('library', '')
-        rel = lib.split('/', 1)[1] if '/' in lib else lib
+        rel = paths.strip_pkg_label(b.get('library', ''))
         attrs = b.get('attrs')
         if attrs is None:
             attrs = sorted(chain_attrs(b.get('pyname', ''), None, None))
