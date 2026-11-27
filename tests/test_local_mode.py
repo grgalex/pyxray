@@ -1015,3 +1015,39 @@ def test_bloat_resolves_the_same_run_as_the_scan(tmp_path):
     bloat = PackageInstaller(str(tmp_path), syms_from_source=True)
     assert bloat.run_dir("coreapp", "abc") == scan.run_dir("coreapp", "abc")
     assert PackageInstaller(str(tmp_path)).run_dir("coreapp", "abc") != scan.run_dir("coreapp", "abc")
+
+
+def test_unify_uses_only_the_binary_call_graphs_that_exist(tmp_path, monkeypatch,
+                                                           caplog):
+    """A library whose Ghidra run failed has no cache entry. The unifier used
+    to be handed its path anyway and died on the open(), so one failed
+    binary cost the whole XLCG instead of its own nodes."""
+    from pyxray import xlcg as X, unify
+    st = X.XlcgPipeline.__new__(X.XlcgPipeline)
+    st.package, st.name, st.version = "pkg:1", "pkg", "1"
+
+    class Inst:
+        def wheel_dir(self, n, v):
+            return str(tmp_path / "w")
+    st.installer = Inst()
+    good = tmp_path / "a.json"
+    good.write_text("{}")
+    st.lib2bcg = {"pkg/a.so": str(good), "pkg/b.so": str(tmp_path / "missing.json")}
+    st.lib2pkg = {}
+    st.augstitched_cg_path = str(tmp_path / "aug.json")
+    st.unified_cg_dir = str(tmp_path / "xlcg")
+    st.unified_cg_path = str(tmp_path / "xlcg" / "xlcg.json")
+    seen = {}
+
+    class FakeUnifier:
+        def __init__(self, aug, paths, wheel_d, lib2pkg=None):
+            seen["paths"] = list(paths)
+
+        def unify(self):
+            return {"nodes": {}, "edges": []}
+    monkeypatch.setattr(unify, "Unifier", FakeUnifier)
+    with caplog.at_level("WARNING"):
+        st.do_unify()
+    assert seen["paths"] == [str(good)]
+    assert any("pkg/b.so" in r.getMessage() for r in caplog.records)
+    assert os.path.exists(st.unified_cg_path)

@@ -3,6 +3,8 @@
 ## 1.3.0 (unreleased)
 
 - Data layout: install trees live at `data/install*/<n>/<name>/<version>/`, the shape every other per-package directory under `data/` has, and the library paths in bridges and call-graph nodes are prefixed `<name>/<version>/` (`pillow/12.2.0/PIL/_imaging...so`) instead of `<name>___<version>/`. Data directories written by earlier versions are not migrated.
+- Fix: the cache files several runs share (a package's bridges, its partial call graph, the binary call graphs) are written through a temporary file and renamed into place, and a cached binary call graph is no longer rewritten on every visit. Two runs over one data directory could read a truncated file.
+- Fix: a binary whose Ghidra analysis failed is left out of the XLCG, as `bincg_status.json` records, instead of the unifier aborting the run on the missing file.
 
 ## 1.2.0 (2026-11-26)
 

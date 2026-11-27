@@ -752,7 +752,14 @@ class XlcgPipeline:
         log.info(f"Unifying callgraphs for {self.package}")
 
         wheel_d = self.installer.wheel_dir(self.name, self.version)
-        bcg_paths = self.lib2bcg.values()
+        # A binary whose Ghidra analysis failed has no graph file (it is in
+        # bincg_status.json's `failed`); the XLCG is built without it, as
+        # ARCHITECTURE.md says, instead of the unifier dying on the open()
+        bcg_paths = [p for p in self.lib2bcg.values() if os.path.exists(p)]
+        missing = [lib for lib, p in self.lib2bcg.items() if not os.path.exists(p)]
+        if missing:
+            log.warning(f"{len(missing)} binary call graph(s) were not produced "
+                        f"and are left out of the XLCG: {sorted(missing)}")
         log.info(f'bcg_paths = {bcg_paths}')
 
         log.info(f"lib2pkg has {len(self.lib2pkg)} entries")
