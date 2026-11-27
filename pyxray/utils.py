@@ -190,6 +190,17 @@ def run_cmd_checked(opts, timeout=None, shell=False):
     return out, err
 
 
+def write_json_atomic(path, obj, indent=2):
+    """Write `obj` as JSON to `path` through a sibling temporary file and
+    os.replace, so a reader never sees a truncated file. Every file under
+    data/ that more than one run reads (a package's bridges, its partial
+    call graph, a binary call graph) is written this way."""
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(obj, f, indent=indent)
+    os.replace(tmp, path)
+
+
 def create_dir(path):
     p = Path(path)
     if not p.exists():

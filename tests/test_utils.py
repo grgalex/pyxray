@@ -131,6 +131,18 @@ class TestBincgAddFunSuffix:
         finally:
             os.unlink(path)
 
+    def test_a_graph_without_fun_nodes_is_left_alone(self, tmp_path):
+        """A cached graph is read by every run that uses its library; one
+        with no FUN_ node used to be rewritten in place on every visit."""
+        p = tmp_path / "cg.json"
+        p.write_text(json.dumps({"nodes": {"1": {"name": "printf"}}}))
+        before = p.stat().st_mtime_ns
+        os.utime(p, ns=(before - 10**9, before - 10**9))
+        before = p.stat().st_mtime_ns
+        add_fun_suffix("mylib/foo.so", str(p))
+        assert p.stat().st_mtime_ns == before
+        assert not (tmp_path / "cg.json.tmp").exists()
+
     def test_idempotent(self):
         cg = {
             "nodes": {

@@ -44,22 +44,26 @@ def warm_up(pending, workers):
 
 
 def add_fun_suffix(lib, bincg_path):
-    # Add extra lib-specific suffix on FUN_* nodes to avoid clashes
-    # with similarly-named nodes from other binaries when stitching.
+    """Suffix every FUN_<addr> node of a binary call graph with its library,
+    so address-named functions of different binaries never collide when
+    stitching.
+
+    Rewrites the file only when a name changed, and atomically. The file
+    is a cache entry every run that uses the library reads, concurrently
+    with other runs: it used to be rewritten in place on every visit when
+    the graph had no FUN_ node at all (the early return sat inside the
+    loop), truncating a file another run may have been reading."""
     suffix = lib.replace('/', '_')
     with open(bincg_path, 'r') as infile:
-        cg = json.loads(infile.read())
-    nodes = cg["nodes"]
-    for k in nodes.keys():
-        if nodes[k]["name"].startswith("FUN_"):
-            # Already processed
-            if suffix in nodes[k]["name"]:
-                return
-            newname = nodes[k]["name"] + '_' + suffix
-            cg["nodes"][k]["name"] = newname
-
-    with open(bincg_path, 'w') as outfile:
-        outfile.write(json.dumps(cg, indent=2))
+        cg = json.load(infile)
+    changed = False
+    for node in cg["nodes"].values():
+        name = node["name"]
+        if name.startswith("FUN_") and suffix not in name:
+            node["name"] = name + '_' + suffix
+            changed = True
+    if changed:
+        utils.write_json_atomic(bincg_path, cg)
 
 
 # Ghidra rebases an object whose lowest PT_LOAD vaddr is 0 — every shared
